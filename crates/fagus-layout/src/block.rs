@@ -5990,6 +5990,23 @@ impl<'a> Layouter<'a> {
         containing_height: Option<Au>,
         intrinsic: bool,
     ) -> (Au, Au) {
+        let given = GivenSize {
+            width: width_override,
+            ..GivenSize::default()
+        };
+        self.replaced_size_in(id, containing_width, given, containing_height, intrinsic)
+    }
+
+    /// [`Self::replaced_size`] with the sizes `given` beside the element's style.
+    fn replaced_size_in(
+        &self,
+        id: BoxId,
+        containing_width: Au,
+        given: GivenSize,
+        containing_height: Option<Au>,
+        intrinsic: bool,
+    ) -> (Au, Au) {
+        let width_override = given.width;
         let layout_box = self.tree.get(id);
         let BoxKind::Replaced { image, attributes } = &layout_box.kind else {
             return (Au::ZERO, Au::ZERO);
@@ -6102,7 +6119,7 @@ impl<'a> Layouter<'a> {
             Some(px) => Some(px),
             None => containing_height.map(|basis| length.resolve(basis.to_px())),
         };
-        let specified_height = match &style.height {
+        let specified_height = given.height.map(Au::to_px).or_else(|| match &style.height {
             Size::Length(length) => height_of(length).map(|height| content(height, frame_y)),
             // The margin box fills a containing block of a definite height (not for intrinsic
             // sizes; an absolutely positioned element fills the room its insets leave, see
@@ -6119,7 +6136,7 @@ impl<'a> Layouter<'a> {
                 )
             }
             _ => attributes.1,
-        };
+        });
         let (mut width, mut height) = match (specified_width, specified_height) {
             (Some(width), Some(height)) => (width, height),
             (Some(width), None) => (
@@ -6149,12 +6166,13 @@ impl<'a> Layouter<'a> {
                     let margins =
                         style.margin.left.resolve_or(basis, 0.0) + style.margin.right.resolve_or(basis, 0.0);
                     let percentage = matches!(&style.width, Size::Length(length) if length.fixed().is_none());
+                    let room = given.fill.map_or(basis, Au::to_px);
                     let width = if intrinsic && percentage {
                         default.0
                     } else if intrinsic {
                         0.0
                     } else {
-                        (basis - margins - frame_x.to_px()).max(0.0)
+                        (room - margins - frame_x.to_px()).max(0.0)
                     };
                     (width, height_of_width(width, ratio))
                 }
@@ -6432,6 +6450,15 @@ impl<'a> Layouter<'a> {
         let horizontal = !style.writing_mode.is_vertical() && static_ends.is_none();
         let justify = absolute_alignment(style.justify_self).filter(|_| horizontal);
         let align = absolute_alignment(style.align_self).filter(|_| horizontal);
+        // A replaced element (not a form control, nor a formula) is not stretched between its
+        // insets where its size is automatic: it takes its natural size, or the one its other
+        // size gives through its ratio, and its auto margins center it (CSS 2.1 §10.3.8 and
+        // §10.6.5). Only `stretch`, as its alignment or its size, stretches it, as in Chrome.
+        let natural = self.tree.is_replaced(id) && !self.tree.formulas.contains_key(&id);
+        let stretches_auto = (
+            !natural || style.justify_self == ItemAlignment::Stretch,
+            !natural || style.align_self == ItemAlignment::Stretch,
+        );
 
         // Width: specified, from the height and the aspect ratio, stretched between both insets,
         // or shrink-to-fit in the space between the insets.
@@ -6457,6 +6484,36 @@ impl<'a> Layouter<'a> {
             })?;
             Some((height, ratio))
         });
+        // An automatic height that follows the width through the ratio is not stretched.
+        let ratio_follows = ratio.is_some() && ratio_height.is_none() && matches!(style.height, Size::Auto);
+        let stretched_height = match (top, bottom) {
+            (Some(top), Some(bottom))
+                if align.is_none()
+                    && !ratio_follows
+                    && (matches!(style.height, Size::Stretch)
+                        || matches!(style.height, Size::Auto) && stretches_auto.1) =>
+            {
+                Some(
+                    (cb_height
+                        - top
+                        - bottom
+                        - margin_top.unwrap_or(Au::ZERO)
+                        - margin_bottom.unwrap_or(Au::ZERO))
+                    .clamp_non_negative(),
+                )
+            }
+            // `stretch` fills the room between the insets, from the static position where the
+            // top one is auto (CSS Box Sizing 4, §3.1).
+            (top, bottom) if align.is_none() && matches!(style.height, Size::Stretch) => Some(
+                (cb_height
+                    - top.unwrap_or(static_position.1)
+                    - bottom.unwrap_or(Au::ZERO)
+                    - margin_top.unwrap_or(Au::ZERO)
+                    - margin_bottom.unwrap_or(Au::ZERO))
+                .clamp_non_negative(),
+            ),
+            _ => None,
+        };
         // The room for the lines of content that runs across the containing block's lines
         // (an orthogonal flow, CSS Writing Modes 4, §7.3): the containing block's height between
         // the top inset (or the static position) and the bottom one, as in Chrome.
@@ -6476,6 +6533,18 @@ impl<'a> Layouter<'a> {
             (Size::Auto, _, _) if let Some((height, ratio)) = ratio_height => {
                 let border_box = crate::ratio::width_from_height(style, ratio, (frame_x, frame_y), height);
                 (border_box - frame_x).clamp_non_negative()
+            }
+            // A replaced element's natural width, or the one its height (its own, or stretched
+            // between its insets) gives through its ratio; one with a ratio only fills the room
+            // between its insets.
+            (Size::Auto, _, _) if natural && !(stretches_auto.0 && left.is_some() && right.is_some()) => {
+                let given = GivenSize {
+                    width: None,
+                    height: stretched_height.map(|height| (height - frame_y).clamp_non_negative()),
+                    fill: Some(available),
+                };
+                self.replaced_size_in(id, cb_width, given, Some(cb_height), false)
+                    .0
             }
             // Sizing keywords, `stretch` from the box's start inset to its end one.
             (width, _, _) if crate::sizing::is_keyword(width) => {
@@ -6558,35 +6627,6 @@ impl<'a> Layouter<'a> {
             }
             _ => None,
         };
-        // An automatic height that follows the width through the ratio is not stretched.
-        let ratio_follows = ratio.is_some() && ratio_height.is_none() && matches!(style.height, Size::Auto);
-        let stretched_height = match (top, bottom) {
-            (Some(top), Some(bottom))
-                if align.is_none()
-                    && !ratio_follows
-                    && matches!(style.height, Size::Auto | Size::Stretch) =>
-            {
-                Some(
-                    (cb_height
-                        - top
-                        - bottom
-                        - margin_top.unwrap_or(Au::ZERO)
-                        - margin_bottom.unwrap_or(Au::ZERO))
-                    .clamp_non_negative(),
-                )
-            }
-            // `stretch` fills the room between the insets, from the static position where the
-            // top one is auto (CSS Box Sizing 4, §3.1).
-            (top, bottom) if align.is_none() && matches!(style.height, Size::Stretch) => Some(
-                (cb_height
-                    - top.unwrap_or(static_position.1)
-                    - bottom.unwrap_or(Au::ZERO)
-                    - margin_top.unwrap_or(Au::ZERO)
-                    - margin_bottom.unwrap_or(Au::ZERO))
-                .clamp_non_negative(),
-            ),
-            _ => None,
-        };
         let space = Space {
             containing_height: Some(cb_height),
             ..Space::unfragmented(cb_width)
@@ -6660,13 +6700,22 @@ impl<'a> Layouter<'a> {
                 self.block_container_with(id, space, None, Some(content_width), height_override, true)
             }
             BoxKind::Table { .. } => self.table(id, space, None),
-            BoxKind::Replaced { .. } => Some(self.replaced(
-                id,
-                cb_width,
-                Some(content_width),
-                height_override,
-                Some(cb_height),
-            )),
+            BoxKind::Replaced { .. } => {
+                // Stretched between its insets, it is as tall as they leave, not taller through
+                // its ratio.
+                let fixed = self.fixed_item_height.get();
+                self.fixed_item_height
+                    .set(fixed || natural && stretched_height.is_some());
+                let outcome = self.replaced(
+                    id,
+                    cb_width,
+                    Some(content_width),
+                    height_override,
+                    Some(cb_height),
+                );
+                self.fixed_item_height.set(fixed);
+                Some(outcome)
+            }
             _ => {
                 let (mut outcome, _) = self.container_lines(id, space, Some(content_width), height_override);
                 if let Some(height) = height_override {
@@ -8591,6 +8640,20 @@ struct Item {
     frame: Au,
     main: Au,
     length: crate::flex_sizing::FlexLength,
+}
+
+/// Sizes a replaced element takes beside those of its style (see
+/// [`Layouter::replaced_size_in`]).
+#[derive(Clone, Copy, Default)]
+struct GivenSize {
+    /// A content width.
+    width: Option<Au>,
+    /// A content height, which counts as one of its own: where it is stretched between the
+    /// insets of an absolutely positioned box.
+    height: Option<Au>,
+    /// The room for its margin box where it has a ratio but no natural size and fills that
+    /// room; by default the containing block's width.
+    fill: Option<Au>,
 }
 
 /// The self-alignment of an absolutely positioned box along one axis, where it is `start`,
