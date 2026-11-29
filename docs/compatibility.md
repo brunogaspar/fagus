@@ -54,7 +54,7 @@ web-platform-tests at commit [`ffa9ce07f3`](https://github.com/web-platform-test
 | `css/css-backgrounds` | 421 | 622 | 67.7 % | 98 needs JavaScript, 106 without a reference |
 | `css/css-borders` | 66 | 113 | 58.4 % | 9 needs JavaScript |
 | `css/css-box` | 39 | 39 | 100.0 % | 3 needs JavaScript |
-| `css/css-break` | 873 | 1145 | 76.2 % | 33 needs JavaScript, 1 without a reference |
+| `css/css-break` | 877 | 1145 | 76.6 % | 33 needs JavaScript, 1 without a reference |
 | `css/css-cascade` | 39 | 41 | 95.1 % | 10 needs JavaScript, 1 without a reference |
 | `css/css-color` | 279 | 296 | 94.3 % | 12 needs JavaScript |
 | `css/css-conditional` | 124 | 145 | 85.5 % | 28 needs JavaScript |
@@ -105,7 +105,7 @@ web-platform-tests at commit [`ffa9ce07f3`](https://github.com/web-platform-test
 | `css/CSS2/text` | 293 | 387 | 75.7 % | 23 needs JavaScript, 160 without a reference |
 | `css/CSS2/visudet` | 24 | 37 | 64.9 % | 1 needs JavaScript, 1 without a reference |
 | `css/CSS2/visuren` | 26 | 31 | 83.9 % | 8 needs JavaScript, 23 without a reference |
-| **total** | 12171 | 17298 | 70.4 % | 3193 needs JavaScript, 37 needs the WPT server, 117 SVG document, 2176 without a reference |
+| **total** | 12175 | 17298 | 70.4 % | 3193 needs JavaScript, 37 needs the WPT server, 117 SVG document, 2176 without a reference |
 
 <!-- End of the generated table. -->
 

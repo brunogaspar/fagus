@@ -643,7 +643,6 @@ FAIL css/css-break/flexbox/multi-line-row-flex-fragmentation-065.html
 FAIL css/css-break/flexbox/multi-line-row-flex-fragmentation-067.html
 FAIL css/css-break/flexbox/multi-line-row-flex-fragmentation-070.html
 FAIL css/css-break/flexbox/multi-line-row-flex-fragmentation-071.html
-FAIL css/css-break/flexbox/multi-line-row-flex-fragmentation-093.html
 FAIL css/css-break/flexbox/single-line-column-flex-fragmentation-012.html
 FAIL css/css-break/flexbox/single-line-column-flex-fragmentation-020.html
 FAIL css/css-break/flexbox/single-line-column-flex-fragmentation-025.html
@@ -662,9 +661,6 @@ FAIL css/css-break/float-with-large-margin-bottom-cross-page-001-print.html
 FAIL css/css-break/form-control.html
 FAIL css/css-break/grid/grid-container-fragmentation-008.html
 FAIL css/css-break/grid/grid-item-009.html
-FAIL css/css-break/grid/grid-item-fragmentation-014.html
-FAIL css/css-break/grid/grid-item-fragmentation-016.html
-FAIL css/css-break/grid/grid-item-fragmentation-017.html
 FAIL css/css-break/grid/grid-item-fragmentation-024.html
 FAIL css/css-break/grid/grid-item-fragmentation-027.tentative.html
 FAIL css/css-break/grid/grid-item-fragmentation-035.html
