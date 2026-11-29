@@ -158,6 +158,33 @@ fn shows_fixed_boxes_above_the_page_area_on_the_page_before() {
 }
 
 #[test]
+fn leaves_transformed_fixed_boxes_on_their_pages() {
+    // The box reaches 120px below the page area as laid out, but its transform moves it back
+    // onto the page: the painter shows a transformed box on the pages it lands on
+    // (nforst/fagus#13, where a copy for the next page was moved back onto the first and drawn
+    // there twice). So is a fixed box with a transformed box in it.
+    for (css, inner) in [
+        (".t { transform: translateY(-50%) }", ""),
+        (
+            ".i { height: 240px; transform: translateY(-50%) }",
+            "<div class=i></div>",
+        ),
+    ] {
+        let (document, pages) = render(
+            &format!(".t {{ position: fixed; top: 180px; left: 0; width: 100px; height: 240px }} {css}"),
+            &format!(
+                "<div>{}</div><div class=t>{inner}</div>",
+                numbered(25).replace("<br>", "<br>\n")
+            ),
+        );
+        assert_eq!(pages.len(), 2);
+        for page in &pages {
+            assert_eq!(tops(page, &document, "t"), vec![180.0], "{css}");
+        }
+    }
+}
+
+#[test]
 fn sizes_fixed_boxes_by_the_first_page_on_pages_of_another_size() {
     // The second page is a named page turned upright: Chrome places the fixed footer in the
     // first page's viewport there too, 400px wide and its bottom 300px down.

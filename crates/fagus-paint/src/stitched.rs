@@ -101,7 +101,7 @@ fn collect(
         let at = (origin.0 + child.rect.x, origin.1 + child.rect.y);
         path.push(index);
         match &child.kind {
-            FragmentKind::Box { style, .. } if style.has_transform() => {
+            FragmentKind::Box { .. } if moves(child) => {
                 let (_, top, _, bottom) = painted(child, origin);
                 if top.is_finite() && bottom.is_finite() {
                     out.push((path.clone(), (Au::from_px(top), Au::from_px(bottom))));
@@ -123,6 +123,21 @@ fn collect(
         }
         path.pop();
     }
+}
+
+/// Whether `fragment` is a box that its transform moves, with all it holds: a transformed box,
+/// or a fixed box with a transformed box in it, which moves onto the other pages as a whole, as
+/// layout does not repeat it there by its untransformed box (see `Layouter::position`), its
+/// transforms deciding where it lands.
+fn moves(fragment: &Fragment) -> bool {
+    matches!(&fragment.kind, FragmentKind::Box { style, .. }
+        if style.has_transform() || style.position == Position::Fixed && transformed(fragment))
+}
+
+/// Whether `fragment` or a box in it is transformed.
+fn transformed(fragment: &Fragment) -> bool {
+    matches!(&fragment.kind, FragmentKind::Box { style, .. } if style.has_transform())
+        || fragment.children.iter().any(transformed)
 }
 
 /// The rectangle that `fragment` (whose parent lies at `origin`) and all it holds paint in, in
@@ -280,5 +295,105 @@ mod tests {
         let (copy, _) = along(&pages[1].fragments[0], &found[2][0].path).expect("copy");
         assert_eq!(copy.children.len(), 1);
         assert_eq!(copy.children[0].rect.y, px(70.0));
+    }
+
+    /// How many images each page of `body` draws, laid out and painted on pages 400px × 300px
+    /// without margins, where `img` elements show a picture 100px × 240px.
+    fn images_drawn(css: &str, body: &str) -> Vec<usize> {
+        let html = format!(
+            "<!DOCTYPE html><style>@page {{ size: 400px 300px; margin: 0 }} body {{ margin: 0 }}
+             p {{ height: 200px; margin: 0 }} img {{ display: block; width: 100px; height: 240px }}
+             {css}</style>{body}"
+        );
+        let document = fagus_dom::Document::parse_html(&html);
+        let user_agent = fagus_css::Stylesheet::parse(
+            fagus_style::USER_AGENT_CSS,
+            fagus_css::Origin::UserAgent,
+            "ua.css",
+        );
+        let css: String = document
+            .descendants(fagus_dom::NodeId::DOCUMENT)
+            .filter(|&node| document.element(node).is_some_and(|data| data.is("style")))
+            .map(|node| document.text_content(node))
+            .collect();
+        let author = fagus_css::Stylesheet::parse(&css, fagus_css::Origin::Author, "style");
+        let environment = fagus_css::MediaEnvironment::default();
+        let rules = fagus_css::RuleSet::new(&[&user_agent, &author], &environment);
+        let styled = fagus_style::compute_styles(&document, &rules, (environment.width, environment.height));
+        let mut fonts = fagus_text::FontDb::new();
+        fonts.add_default_fonts();
+        let mut images = fagus_layout::Images::default();
+        images.insert(
+            "i.png",
+            Arc::new(fagus_layout::Image {
+                data: Arc::new(Vec::new()),
+                format: fagus_layout::ImageFormat::Png,
+                width: 100.0,
+                height: 240.0,
+                natural: (true, true),
+                ratio: Some(100.0 / 240.0),
+                inline: false,
+                orientation: 1,
+                filters: Arc::from([]),
+                pad: 0,
+            }),
+        );
+        let pages = fagus_layout::layout(&document, &styled, &rules, &fonts, &images);
+        crate::paint(&pages, &fonts, &images, false)
+            .iter()
+            .map(|list| {
+                list.items
+                    .iter()
+                    .filter(|item| matches!(item, crate::Item::Image { .. }))
+                    .count()
+            })
+            .collect()
+    }
+
+    /// Two pages of content.
+    const TWO_PAGES: &str = "<p></p><p></p><p></p>";
+
+    #[test]
+    fn draws_a_transformed_fixed_box_once_on_each_page() {
+        // Issue #13: a fixed image centred by a translation of half its size, whose box reaches
+        // below the page area as laid out. Its copy for the next page was moved back onto the
+        // first page, which drew it twice. Chrome 157 draws it once on each page; moved 80 % of
+        // its height up instead, it reaches above the page area, and the second page's shows at
+        // the bottom of the first page as well (all from `pdfimages -list` of Chrome's PDFs of
+        // the same documents on A4).
+        let body = format!("<img class=m src=i.png>{TWO_PAGES}");
+        let fixed = ".m { position: fixed; top: 50%; left: 50% }";
+        assert_eq!(
+            images_drawn(
+                &format!("{fixed} .m {{ transform: translate(-50%, -50%) }}"),
+                &body
+            ),
+            [1, 1]
+        );
+        assert_eq!(
+            images_drawn(
+                &format!("{fixed} .m {{ transform: translate(-50%, -80%) }}"),
+                &body
+            ),
+            [2, 1]
+        );
+        // Untransformed, the first page's reaches onto the second.
+        assert_eq!(images_drawn(fixed, &body), [1, 2]);
+    }
+
+    #[test]
+    fn shows_fixed_boxes_with_transformed_boxes_in_them_where_those_land() {
+        // A fixed box across the end of the page area whose image a translation moves up into
+        // it: each page draws its own once (the first page's no longer also as the copy of it
+        // for the second page, moved back up). One at the bottom of the page area whose image is
+        // moved wholly below it: the first page's shows on the second page, the second page's
+        // on no page (Chrome 157).
+        let body = format!("<div class=m><img src=i.png></div>{TWO_PAGES}");
+        let css = ".m { position: fixed; top: 250px; left: 0; width: 100px; height: 100px }
+                   .m img { transform: translateY(-200px) }";
+        assert_eq!(images_drawn(css, &body), [1, 1]);
+        let css = ".m { position: fixed; top: 280px; left: 0; width: 100px; height: 20px }
+                   .m img { transform: translateY(50px) }";
+        assert_eq!(images_drawn(css, &body), [0, 1]);
     }
 }

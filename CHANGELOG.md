@@ -9,6 +9,10 @@ All notable changes to this project are documented in this file. The format is b
 
 - `<meta name="generator" content="…">` becomes the Creator of the PDF (`/Creator` in the document information dictionary, `xmp:CreatorTool` in the XMP metadata), as WeasyPrint does, so that the application that made the HTML is named in the PDF's properties. The Producer stays `Fagus`. A document without the tag gives the same PDF as before.
 
+### Fixed
+
+- A fixed box with a transform, such as a watermark centred with `top: 50%; left: 50%; transform: translate(-50%, -50%)`, was drawn twice on a page where its box as laid out, before the transform, reaches past the end of the page area: Fagus put a copy of the box on the next page by where it is laid out, and the transform moved the copy back onto the page, over the box itself, so a semi-transparent watermark came out darker on the first page. A fixed box with a transform, or with a transformed box in it, now shows on the other pages where its transform puts it, as other transformed boxes do, and is drawn once on each page, as in Chrome ([#13](https://github.com/nforst/fagus/issues/13)).
+
 ## [1.2.1] - 2026-11-27
 
 ### Fixed

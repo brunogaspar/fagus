@@ -420,8 +420,14 @@ impl Layouter<'_> {
             fragment.rect.y += area.y - root.rect.y;
             // Chrome places the box on every page in the flow of pages, so that what of it lies
             // above or below the page area shows on the page before or after; the page area cuts
-            // off the rest.
-            if let (Some(flow), Some((page, _))) = (flow.as_deref(), fixed) {
+            // off the rest. That is what the box paints there, with its transforms: a box with a
+            // transform in it is shown on the other pages it lands on by the painter, as other
+            // transformed boxes are (`fagus-paint`'s `stitched`), and not copied here by its
+            // untransformed box, which the transform could move back onto the page of the box it
+            // copies, drawn there twice (nforst/fagus#13).
+            if let (Some(flow), Some((page, _))) = (flow.as_deref(), fixed)
+                && !transformed(&fragment)
+            {
                 let first = known.filter(|_| vertical_static).map_or(0, |&(page, _)| page);
                 let (top, bottom) = (
                     fragment.rect.y + root.rect.y,
@@ -928,6 +934,13 @@ impl Layouter<'_> {
         }
         Some(parts)
     }
+}
+
+/// Whether `fragment` or a box in it is transformed, so that it paints elsewhere than its boxes
+/// lie.
+fn transformed(fragment: &Fragment) -> bool {
+    matches!(&fragment.kind, FragmentKind::Box { style, .. } if style.has_transform())
+        || fragment.children.iter().any(transformed)
 }
 
 /// How far `fragment` and the content overflowing it reach down from its top: not past the end
