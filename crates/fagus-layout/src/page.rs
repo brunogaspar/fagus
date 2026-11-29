@@ -1504,7 +1504,11 @@ pub fn paginate(
         // Each part goes in the fragment of its containing block on its page, else in the page's
         // content; it then holds the boxes positioned inside it there.
         let mut touched = Vec::new();
+        let mut found = crate::positioned::NewParts::default();
         for (page, mut part, chain) in placed {
+            if let Some(key) = chain {
+                found.settle(&mut flow.chains, key);
+            }
             // A containing block without a fragment on the page gets an empty one at its top
             // (see `empty_piece`).
             let piece = chain.and_then(|key| {
@@ -1512,7 +1516,7 @@ pub fn paginate(
                     return Some(found);
                 }
                 let parts = flow.chains.get(&key)?;
-                if parts.iter().any(|part| part.page == page) {
+                if crate::positioned::part_on(parts, page).is_some() {
                     return None;
                 }
                 let near = crate::empty_piece::nearest(parts, page)?;
@@ -1525,9 +1529,9 @@ pub fn paginate(
                     crate::empty_piece::empty_piece(source, near.origin, *origins.get(page)?)?;
                 let content = pages.get_mut(page)?.fragments.first_mut()?;
                 content.children.push(fragment);
-                let found = (content.children.len() - 1, origin);
-                pieces.insert((key, page), found);
-                Some(found)
+                let piece = (content.children.len() - 1, origin);
+                pieces.insert((key, page), piece);
+                Some(piece)
             });
             let Some(content) = pages.get_mut(page).and_then(|page| page.fragments.first_mut()) else {
                 continue;
@@ -1535,7 +1539,7 @@ pub fn paginate(
             let start = flow.starts.get(page).copied().unwrap_or(Au::ZERO);
             let (path, origin) = chain
                 .and_then(|key| flow.chains.get(&key))
-                .and_then(|parts| parts.iter().find(|part| part.page == page))
+                .and_then(|parts| crate::positioned::part_on(parts, page))
                 .map(|part| (part.path.clone(), part.origin))
                 .or_else(|| piece.map(|(index, origin)| (vec![index], origin)))
                 .unwrap_or((Vec::new(), origins[page]));
@@ -1554,14 +1558,13 @@ pub fn paginate(
                 let mut chains = Vec::new();
                 crate::positioned::chain_parts(&part, page, &mut path, at, &mut chains);
                 for (key, chain_part) in chains {
-                    let parts = flow.chains.entry(key).or_default();
-                    parts.push(chain_part);
-                    parts.sort_by_key(|part| part.page);
+                    found.add(key, chain_part);
                 }
                 parent.children.push(part);
                 touched.push(page);
             }
         }
+        found.settle_all(&mut flow.chains);
         touched.sort_unstable();
         touched.dedup();
         for page in touched {

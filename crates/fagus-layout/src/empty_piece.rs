@@ -43,14 +43,14 @@ pub(crate) fn empty_piece(
     Some((piece, (origin.0, Au::ZERO)))
 }
 
-/// The part of `parts` (a containing block's fragments, by page) nearest to page `page`: the
-/// last before it, else the first after it.
+/// The part of `parts` (a containing block's fragments, sorted by page) nearest to page `page`:
+/// the last before it, else the first after it.
 pub(crate) fn nearest(parts: &[ChainPart], page: usize) -> Option<&ChainPart> {
-    parts
-        .iter()
-        .rev()
-        .find(|part| part.page < page)
-        .or_else(|| parts.iter().find(|part| part.page > page))
+    let before = parts.partition_point(|part| part.page < page);
+    before
+        .checked_sub(1)
+        .and_then(|last| parts.get(last))
+        .or_else(|| parts.get(parts.partition_point(|part| part.page <= page)))
 }
 
 #[cfg(test)]
@@ -80,5 +80,32 @@ mod tests {
             panic!("box")
         };
         assert!(!sides.top && !sides.bottom && sides.left && sides.right);
+    }
+
+    #[test]
+    fn finds_the_nearest_part_of_a_chain_and_the_first_on_a_page() {
+        // Parts by page, two on page 3 (told apart by their paths).
+        let part = |page: usize, index: usize| ChainPart {
+            page,
+            path: vec![index],
+            origin: (Au::ZERO, Au::ZERO),
+            height: Au::ZERO,
+            empty: false,
+            slack: Au::ZERO,
+        };
+        let parts = [part(1, 0), part(3, 1), part(3, 2), part(6, 3)];
+        let nearest_path = |page| nearest(&parts, page).map(|part| part.path[0]);
+        let on_path = |page| crate::positioned::part_on(&parts, page).map(|part| part.path[0]);
+        // The last before the page, else the first after it.
+        assert_eq!(nearest_path(0), Some(0));
+        assert_eq!(nearest_path(1), Some(1));
+        assert_eq!(nearest_path(3), Some(0));
+        assert_eq!(nearest_path(4), Some(2));
+        assert_eq!(nearest_path(9), Some(3));
+        assert_eq!(nearest(&[], 2).map(|part| part.page), None);
+        assert_eq!(on_path(3), Some(1));
+        assert_eq!(on_path(6), Some(3));
+        assert_eq!(on_path(2), None);
+        assert_eq!(on_path(7), None);
     }
 }

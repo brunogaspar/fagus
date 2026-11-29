@@ -73,6 +73,48 @@ pub(crate) struct ChainPart {
     pub(crate) slack: Au,
 }
 
+/// The first of `parts` (a containing block's fragments, sorted by page) on page `page`.
+pub(crate) fn part_on(parts: &[ChainPart], page: usize) -> Option<&ChainPart> {
+    parts
+        .get(parts.partition_point(|part| part.page < page))
+        .filter(|part| part.page == page)
+}
+
+/// The parts of containing blocks found while boxes are placed in the flow of pages, which go
+/// into the chains of [`PageFlow`] only before a chain is looked at: put in one by one, each
+/// sorted in by its page, those of a box broken across thousands of pages (with thousands of
+/// parts on each) took quadratic time.
+#[derive(Default)]
+pub(crate) struct NewParts(FxHashMap<ChainKey, Vec<ChainPart>>);
+
+impl NewParts {
+    pub(crate) fn add(&mut self, key: ChainKey, part: ChainPart) {
+        self.0.entry(key).or_default().push(part);
+    }
+
+    /// Puts the parts of `key` found so far into its chain in `chains`, sorted by page: those
+    /// on one page after those found before, as if each had been sorted in when it was found.
+    pub(crate) fn settle(&mut self, chains: &mut FxHashMap<ChainKey, Vec<ChainPart>>, key: ChainKey) {
+        if let Some(found) = self.0.remove(&key) {
+            join(chains.entry(key).or_default(), found);
+        }
+    }
+
+    /// Puts all parts found so far into their chains in `chains`.
+    pub(crate) fn settle_all(&mut self, chains: &mut FxHashMap<ChainKey, Vec<ChainPart>>) {
+        for (key, found) in self.0.drain() {
+            join(chains.entry(key).or_default(), found);
+        }
+    }
+}
+
+/// Appends `found` to `parts` and sorts them by page (a stable sort, which keeps the parts on one
+/// page in the order they were found).
+fn join(parts: &mut Vec<ChainPart>, found: Vec<ChainPart>) {
+    parts.extend(found);
+    parts.sort_by_key(|part| part.page);
+}
+
 /// The pages of a document laid end to end, which absolutely positioned boxes are placed in as
 /// in Chrome, where the pages are fragments of one flow: a box is placed in its whole containing
 /// block (the fragments of a box broken across pages put together, the initial containing block
