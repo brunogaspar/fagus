@@ -397,6 +397,24 @@ fn parses_nested_color_functions_that_do_not_parse_in_linear_time() {
     );
 }
 
+/// An absolutely positioned box between the top and the bottom of a containing block broken
+/// across 530 pages, in a table header that each of the pages repeats.
+const BOX_IN_A_REPEATED_HEADER: &str = "<style>@page { size: 400px; margin: 0 } body { margin: 0 }</style>\
+    <div style='position: relative'><table><thead><tr><td>\
+    <div style='position: absolute; top: 0; bottom: 0'></div>Head</td></tr></thead>\
+    <tbody><tr><td><div style='height: 200000px'></div></td></tr></tbody></table></div>";
+
+#[test]
+fn places_a_box_repeated_on_hundreds_of_pages_in_quadratic_time() {
+    // Found by the fuzz target `render` (a flex container in a grid repeated on 10,000 pages,
+    // with absolutely positioned pseudo-elements): the box is placed once from each page that
+    // repeats it, broken across the pages each time, and the fragments of the containing blocks
+    // on the pages were sorted again for each part and looked through for each part: a minute
+    // for these 530 pages, more than ten minutes for the 10,000 of the fuzz input, which the
+    // time limit could not stop, as the clock was not looked at there.
+    renders_quickly(BOX_IN_A_REPEATED_HEADER, None, 30);
+}
+
 #[test]
 fn places_thousands_of_boxes_against_anchors_in_quadratic_time() {
     // The anchors on the page were found for each box placed against them, each looked up among

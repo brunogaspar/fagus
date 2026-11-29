@@ -164,6 +164,32 @@ fn ends_a_document_when_its_time_is_up() {
 }
 
 #[test]
+fn ends_placing_a_box_repeated_on_hundreds_of_pages_when_its_time_is_up() {
+    // The box is placed once from each page that repeats its table header, broken across the
+    // pages each time: the clock is looked at while the parts are placed, which took a minute
+    // (see `robustness.rs`), though it takes a fraction of a second now.
+    let document = Document::html(
+        "<style>@page { size: 400px; margin: 0 } body { margin: 0 }</style>\
+         <div style='position: relative'><table><thead><tr><td>\
+         <div style='position: absolute; top: 0; bottom: 0'></div>Head</td></tr></thead>\
+         <tbody><tr><td><div style='height: 200000px'></div></td></tr></tbody></table></div>",
+    );
+    let start = Instant::now();
+    let output = render(&document, Limits::new().time(Some(Duration::from_millis(500))));
+    let elapsed = start.elapsed();
+    if let Err(failure) = output {
+        assert!(
+            matches!(failure.error, Error::TimeLimit { .. }),
+            "{:?}",
+            failure.error
+        );
+    }
+    if !cfg!(debug_assertions) {
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    }
+}
+
+#[test]
 fn ends_a_document_laid_out_again_for_scroll_bars_when_its_time_is_up() {
     // Each box overflows, gets a scroll bar and makes the document be laid out again.
     let document = Document::html(
