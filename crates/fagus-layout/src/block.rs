@@ -3607,28 +3607,7 @@ impl<'a> Layouter<'a> {
         // while a child has a break token).
         if let Some(BreakToken::Overflow { inner }) = token {
             let continued = self.flex_or_grid(id, space, Some(inner), width_override)?;
-            let fragment = continued.fragment;
-            let token = continued.token.map(|token| match token {
-                rest @ BreakToken::Overflow { .. } => rest,
-                rest => BreakToken::Overflow {
-                    inner: Box::new(rest),
-                },
-            });
-            return Some(Outcome::new(
-                Fragment {
-                    rect: Rect::new(fragment.rect.x, Au::ZERO, fragment.rect.width, Au::ZERO),
-                    kind: self.tree.get(id).fragment_kind(VisibleSides {
-                        top: false,
-                        right: false,
-                        bottom: false,
-                        left: false,
-                    }),
-                    children: fragment.children,
-                },
-                token,
-                Au::ZERO,
-                Au::ZERO,
-            ));
+            return Some(self.overflow_part(id, continued));
         }
         if self.sized_column(id, &space) {
             return self.flex_column_part(id, space, token, width_override, None);
@@ -3645,6 +3624,35 @@ impl<'a> Layouter<'a> {
             return self.flex_column_part(id, space, token, width_override, None);
         }
         self.container_part(id, space, token, width_override, full)
+    }
+
+    /// The part of container `id` on a page where it ended on a page before while the content
+    /// of its items overflows it, from `continued`, the container laid out from where its
+    /// items go on: the items at the top of the page, in a part without height or decorations,
+    /// and their token (an [`BreakToken::Overflow`] again while they go on).
+    pub(crate) fn overflow_part(&self, id: BoxId, continued: Outcome) -> Outcome {
+        let fragment = continued.fragment;
+        let token = continued.token.map(|token| match token {
+            rest @ BreakToken::Overflow { .. } => rest,
+            rest => BreakToken::Overflow {
+                inner: Box::new(rest),
+            },
+        });
+        Outcome::new(
+            Fragment {
+                rect: Rect::new(fragment.rect.x, Au::ZERO, fragment.rect.width, Au::ZERO),
+                kind: self.tree.get(id).fragment_kind(VisibleSides {
+                    top: false,
+                    right: false,
+                    bottom: false,
+                    left: false,
+                }),
+                children: fragment.children,
+            },
+            token,
+            Au::ZERO,
+            Au::ZERO,
+        )
     }
 
     /// Lays out the part of a flex or grid container that fits on the page, from `token` on:

@@ -315,6 +315,14 @@ impl Layouter<'_> {
         width_override: Option<Au>,
         full: Option<Au>,
     ) -> Option<Outcome> {
+        // A container that ended on a page before while its items go on: they continue at the
+        // top of the page, beside what follows the container (see `Layouter::overflow_part`).
+        // (Laid out from the start instead, they would place the container's first page again,
+        // and that page's token would lead back here, page after page.)
+        if let Some(BreakToken::Overflow { inner }) = token {
+            let continued = self.flex_column_part(id, space, Some(inner), width_override, full)?;
+            return Some(self.overflow_part(id, continued));
+        }
         // A container whose height is its content's breaks before its last items where its
         // bottom border and padding do not fit below them, as a block does; one with a height
         // of its own moves them to the next page on their own.

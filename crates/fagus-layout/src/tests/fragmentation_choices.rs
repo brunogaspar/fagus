@@ -1,7 +1,8 @@
 //! Where Chrome breaks in a few more places: content after a box that ends with monolithic
 //! content taller than a page, a flex item moved out of a container of fixed height, the first
-//! column below a spanner whose best break is a poor one, and rows that a cell spans. The
-//! numbers are Chrome's, measured with the same font.
+//! column below a spanner whose best break is a poor one, rows that a cell spans, and column
+//! flex containers stretched in grid areas and flex rows whose content takes more room broken
+//! than unbroken. The numbers are Chrome's, measured with the same font.
 
 use super::render_document;
 use crate::fragment::{Fragment, FragmentKind, Page};
@@ -399,4 +400,35 @@ fn breaks_between_boxes_before_rather_than_inside_one_that_avoids_it() {
     assert_eq!(place(&pages, "s2").map(|(page, _, y)| (page, y)), Some((0, 90.0)));
     assert_eq!(place(&pages, "s3").map(|(page, _, y)| (page, y)), Some((1, 0.0)));
     assert_eq!(place(&pages, "s4").map(|(page, _, y)| (page, y)), Some((1, 90.0)));
+}
+
+/// A column flex container in a box with `container` as its style, whose item holds a box 200px
+/// tall, a line 150px tall, which moves to the second page, and the paragraph `blue`, with
+/// `blue` as its style.
+fn broken_column(container: &str, blue: &str) -> String {
+    format!(
+        "<div style='{container}'><div style='display: flex; flex-direction: column'><div>\
+         <div style='height: 200px'></div><div><span style='display: inline-block; width: 10px; \
+         height: 150px; vertical-align: top'></span></div><p style='{blue}'>blue</p></div></div></div>"
+    )
+}
+
+#[test]
+fn continues_the_items_that_overflow_a_column_stretched_to_a_fixed_height() {
+    // The row (or the flex container) is 400px tall: the column stretched in it ends 100px down
+    // the second page, where the paragraph after it follows, while the content of its item goes
+    // on past it to the third page. (Laid out from its start there, the column made the first
+    // two pages again and again, up to the limit of pages.)
+    for container in [
+        "display: grid; grid-template-rows: 400px",
+        "display: flex; height: 400px",
+    ] {
+        let pages = render(
+            "",
+            &format!("{}<p>after</p>", broken_column(container, "height: 180px")),
+        );
+        assert_eq!(pages.len(), 3, "{container}");
+        assert_eq!(place(&pages, "blue"), Some((1, 0.0, 150.0)), "{container}");
+        assert_eq!(place(&pages, "after"), Some((1, 0.0, 100.0)), "{container}");
+    }
 }
