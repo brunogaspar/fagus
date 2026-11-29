@@ -432,3 +432,26 @@ fn continues_the_items_that_overflow_a_column_stretched_to_a_fixed_height() {
         assert_eq!(place(&pages, "after"), Some((1, 0.0, 100.0)), "{container}");
     }
 }
+
+#[test]
+fn grows_a_column_stretched_in_its_area_with_its_content_where_it_breaks() {
+    // The column is stretched to the height of its row (or flex line), as tall as its content
+    // unbroken; the line that moves to the second page takes 100px more broken, which the
+    // column grows by, its row (or flex line) with it, as in Chrome: the paragraph after it
+    // follows its content, 30px down the third page, or 210px down the second where the
+    // content ends there (rather than 100px higher, over the content).
+    for container in ["display: grid", "display: flex"] {
+        for (height, count, after) in [(180, 3, (2, 0.0, 30.0)), (60, 2, (1, 0.0, 210.0))] {
+            let pages = render(
+                "",
+                &format!(
+                    "{}<p>after</p>",
+                    broken_column(container, &format!("height: {height}px"))
+                ),
+            );
+            assert_eq!(pages.len(), count, "{container}, {height}px");
+            assert_eq!(place(&pages, "blue"), Some((1, 0.0, 150.0)), "{container}");
+            assert_eq!(place(&pages, "after"), Some(after), "{container}, {height}px");
+        }
+    }
+}

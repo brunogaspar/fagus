@@ -305,8 +305,8 @@ impl Layouter<'_> {
     }
 
     /// Lays out the part of a column flex container that fits on the page, from `token` on (see
-    /// the module documentation). `full` is the border-box
-    /// height of a container stretched in a flex row, which it has instead.
+    /// the module documentation). `full` is the border-box height of a container stretched in a
+    /// flex row or a grid area, which it has instead, or at least where it grows with its content.
     pub(crate) fn flex_column_part(
         &self,
         id: BoxId,
@@ -323,15 +323,22 @@ impl Layouter<'_> {
             let continued = self.flex_column_part(id, space, Some(inner), width_override, full)?;
             return Some(self.overflow_part(id, continued));
         }
+        // A container stretched to `full` whose height is otherwise its content's grows with
+        // its content where that takes more room broken than unbroken (the stretched height is
+        // the least it has, as Blink's `SetStretchBlockSizeIfAuto` makes it), unless it keeps
+        // the height of its line (see `Layouter::fixed_item_height`).
+        let grows = full.is_some()
+            && matches!(self.tree.get(id).style.height, Size::Auto)
+            && !self.fixed_item_height.get();
         // A container whose height is its content's breaks before its last items where its
         // bottom border and padding do not fit below them, as a block does; one with a height
         // of its own moves them to the next page on their own.
         if full.is_none() && matches!(self.tree.get(id).style.height, Size::Auto) {
             return self.ending_on_page(space, false, |ending| {
-                self.flex_column_part_in(id, space, token, (width_override, full), ending)
+                self.flex_column_part_in(id, space, token, (width_override, full, grows), ending)
             });
         }
-        self.flex_column_part_in(id, space, token, (width_override, full), Ending::Alone)?
+        self.flex_column_part_in(id, space, token, (width_override, full, grows), Ending::Alone)?
             .ok()
     }
 
@@ -343,7 +350,7 @@ impl Layouter<'_> {
         id: BoxId,
         space: Space,
         token: Option<&BreakToken>,
-        (width_override, full): (Option<Au>, Option<Au>),
+        (width_override, full, stretch_grows): (Option<Au>, Option<Au>, bool),
         ending: Ending,
     ) -> Option<Result<Outcome, Au>> {
         let Some(remaining) = space.remaining else {
@@ -486,6 +493,7 @@ impl Layouter<'_> {
             content_end - top
         };
         let used = match full {
+            Some(full) if stretch_grows => (full - y0 - bottom_frame - earlier).max(content),
             Some(full) => full - y0 - bottom_frame - earlier,
             None => {
                 Self::used_height(
@@ -501,7 +509,10 @@ impl Layouter<'_> {
         // container's height along, as far as it goes (Blink's `FinishFragmentation`).
         let filled = page_space.max(content_end - top);
         // A container whose height is its content's goes on with the items that do.
-        let grows = pending && full.is_none() && matches!(style.height, Size::Auto) && used >= filled;
+        let grows = pending
+            && (full.is_none() || stretch_grows)
+            && matches!(style.height, Size::Auto)
+            && used >= filled;
         let (height, consumed) = if used > filled || grows {
             // The container goes on on the next page.
             (limit.max(top + filled), Some(earlier + filled))
