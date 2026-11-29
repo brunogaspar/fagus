@@ -6745,6 +6745,10 @@ impl<'a> Layouter<'a> {
                     (None, None) if free >= Au::ZERO => {
                         margin_left = Some(free / 2);
                     }
+                    // Too wide for the room between the insets, the box starts at its start: at
+                    // the left one, in a right-to-left containing block at the right one (CSS
+                    // 2.1, §10.3.7).
+                    (None, None) if !self.rtl_containers.contains(&id) => margin_left = Some(Au::ZERO),
                     (None, _) => margin_left = Some(free + margin_right.unwrap_or(Au::ZERO)),
                     // Over-constrained: the right inset is ignored, or in a right-to-left
                     // containing block the left one.
@@ -6775,7 +6779,9 @@ impl<'a> Layouter<'a> {
                     - margin_bottom.unwrap_or(Au::ZERO);
                 let mut shift = Au::ZERO;
                 match (margin_top, margin_bottom) {
-                    (None, None) if free >= Au::ZERO => margin_top = Some(free / 2),
+                    // Equal, also where the box is too tall for the room between the insets
+                    // (CSS 2.1, §10.6.4), as in Chrome.
+                    (None, None) => margin_top = Some(free / 2),
                     (None, _) => margin_top = Some(free + margin_bottom.unwrap_or(Au::ZERO)),
                     (Some(_), Some(_)) => {
                         shift = aligned_shift(align, free, false);

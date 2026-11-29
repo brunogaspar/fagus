@@ -146,6 +146,22 @@ fn maximum_heights_cap_stretched_absolute_boxes() {
 }
 
 #[test]
+fn auto_margins_of_boxes_too_large_for_their_insets() {
+    // Too tall for the room between `top` and `bottom`, the box overflows it equally on both
+    // sides (CSS 2.1 §10.6.4); too wide for the room between `left` and `right`, it starts at
+    // the start of the containing block, on the right of a right-to-left one (§10.3.7).
+    for (dir, x) in [("ltr", 100.0), ("rtl", 0.0)] {
+        let (document, pages) = render(
+            ".c { position: relative; width: 200px; height: 100px; margin: 100px 0 0 100px }
+             .a { position: absolute; inset: 0; margin: auto; width: 300px; height: 200px }",
+            &format!("<div class=c dir={dir}><div class=a></div></div>"),
+        );
+        let (left, top, _) = find(&pages[0], &document, "a").expect("positioned box");
+        assert_eq!((left, top), (x, 50.0), "{dir}");
+    }
+}
+
+#[test]
 fn out_of_flow_boxes_after_a_space_stay_at_the_end_of_the_line() {
     // A line may break after such a box where it may break before it: after the space before
     // it, or after a space that collapsed to nothing in an inline box opened before it; the
