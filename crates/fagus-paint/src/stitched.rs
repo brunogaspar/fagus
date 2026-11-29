@@ -413,4 +413,17 @@ mod tests {
             [1, 1]
         );
     }
+
+    #[test]
+    fn carries_no_fixed_boxes_onto_the_next_page() {
+        // An image taller than the page area carries the content of the first page onto the
+        // second, where the fixed image the first page shows reaches as well: the second page
+        // draws the tall image, its own fixed image and the first page's, once each (Chrome
+        // 157).
+        let css = ".m { position: fixed; top: 150px; left: 0 } .big { height: 400px }";
+        assert_eq!(
+            images_drawn(css, "<img class=m src=i.png><img class=big src=i.png><p></p>"),
+            [2, 3]
+        );
+    }
 }

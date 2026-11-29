@@ -236,8 +236,9 @@ fn merge(
 /// A copy of `fragment` (lying `origin` below the top of its page) with only its descendants that
 /// lie between `from` and `to`, or `None` if none does. Where `fragment` is part of what reaches
 /// onto later pages (`reach`), the subtrees that do not reach that far are left alone and the
-/// copies copy the fragments of the page that it copies. With `moved`, the boxes that `stitched`
-/// shows where they are moved to are left out.
+/// copies copy the fragments of the page that it copies. Fixed boxes are left out: layout repeats
+/// them on every page and places them on the pages they reach onto. With `moved`, so are the
+/// boxes that `stitched` shows where they are moved to.
 fn reaching_into(
     fragment: &Fragment,
     origin: Au,
@@ -247,7 +248,10 @@ fn reaching_into(
     if reach.is_some_and(|reach| !reach.extents.may_reach(fragment, origin, (from, to))) {
         return None;
     }
-    if moved && crate::stitched::moves(fragment) {
+    if matches!(&fragment.kind, FragmentKind::Box { style, .. }
+        if style.position == fagus_style::values::Position::Fixed)
+        || moved && crate::stitched::moves(fragment)
+    {
         return None;
     }
     let top = origin + fragment.rect.y;
