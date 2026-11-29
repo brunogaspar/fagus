@@ -1401,10 +1401,12 @@ pub fn paginate(
     // containing blocks on pages where those have none (by block and page: their index in the
     // page's content and their border box origin in the page area).
     let mut pieces: FxHashMap<(crate::positioned::ChainKey, usize), (usize, (Au, Au))> = FxHashMap::default();
+    // Whether parts were left out, as the pages may hold no more fragments (see `MAX_FRAGMENTS`).
+    let mut full = false;
     for _ in 0..16 {
         let Some(flow) = flow
             .as_mut()
-            .filter(|flow| !flow.out.is_empty() && kept == pages.len())
+            .filter(|flow| !flow.out.is_empty() && kept == pages.len() && !full)
         else {
             break;
         };
@@ -1447,8 +1449,16 @@ pub fn paginate(
                 starts.len() + usize::try_from((y - end_of_pages).0 / last_height.0).unwrap_or(0)
             }
         };
+        // The parts beyond the fragments the pages may hold are left out, as content past the
+        // last page is: a box broken across thousands of pages, placed once for each page that
+        // its placeholder is repeated on, would otherwise make millions of parts.
+        let mut room = MAX_FRAGMENTS.saturating_mul(2).saturating_sub(fragments);
         let mut placed = Vec::new();
         for item in flowing {
+            fagus_dom::budget::check_time();
+            if full {
+                break;
+            }
             let (top, height) = (item.fragment.rect.y, item.fragment.rect.height);
             let target = page_at(top.max(Au::ZERO)).min(MAX_PAGES - 1);
             let end = start_at(target) + height_at(target);
@@ -1467,6 +1477,11 @@ pub fn paginate(
             match parts {
                 Some(parts) => {
                     for (n, mut part) in parts.into_iter().enumerate() {
+                        let Some(left) = room.checked_sub(fragment_count(&part)) else {
+                            full = true;
+                            break;
+                        };
+                        room = left;
                         if n > 0 {
                             // (A part below monolithic overflow starts below it, see `break_absolute`.)
                             part.rect.y = start_at(target + n) + (part.rect.y - item.fragment.rect.y);
@@ -1474,7 +1489,13 @@ pub fn paginate(
                         placed.push((target + n, part, item.chain));
                     }
                 }
-                None => placed.push((target, item.fragment, item.chain)),
+                None => match room.checked_sub(fragment_count(&item.fragment)) {
+                    Some(left) => {
+                        room = left;
+                        placed.push((target, item.fragment, item.chain));
+                    }
+                    None => full = true,
+                },
             }
         }
         // The pages added below the last, with the fixed boxes that every page repeats.
@@ -1506,6 +1527,7 @@ pub fn paginate(
         let mut touched = Vec::new();
         let mut found = crate::positioned::NewParts::default();
         for (page, mut part, chain) in placed {
+            fagus_dom::budget::check_time();
             if let Some(key) = chain {
                 found.settle(&mut flow.chains, key);
             }
@@ -1568,6 +1590,7 @@ pub fn paginate(
         touched.sort_unstable();
         touched.dedup();
         for page in touched {
+            fagus_dom::budget::check_time();
             let (Some(content), Some(page_box)) = (
                 pages.get_mut(page).and_then(|page| page.fragments.first_mut()),
                 page_boxes.get(page),
