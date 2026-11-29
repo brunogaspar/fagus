@@ -12,6 +12,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Fixed
 
 - A fixed box with a transform, such as a watermark centred with `top: 50%; left: 50%; transform: translate(-50%, -50%)`, was drawn twice on a page where its box as laid out, before the transform, reaches past the end of the page area: Fagus put a copy of the box on the next page by where it is laid out, and the transform moved the copy back onto the page, over the box itself, so a semi-transparent watermark came out darker on the first page. A fixed box with a transform, or with a transformed box in it, now shows on the other pages where its transform puts it, as other transformed boxes do, and is drawn once on each page, as in Chrome ([#13](https://github.com/nforst/fagus/issues/13)).
+- A transformed box across the end of a page, such as an absolutely positioned image that is rotated or moved with `translate()`, was drawn twice on the next page: once as the content the page carries over onto it and once where its transform puts it. It is drawn once there now, where its transform puts it, as in Chrome.
 
 ## [1.2.1] - 2026-11-27
 

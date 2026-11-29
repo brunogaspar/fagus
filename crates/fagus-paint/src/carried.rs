@@ -79,6 +79,8 @@ pub(crate) struct Carrier<'p> {
     /// The transformed and relatively positioned boxes of other pages that show on each page
     /// (see `stitched`).
     stitches: Vec<Vec<crate::stitched::Stitch>>,
+    /// Whether those show where they land (see [`crate::stitched::applies`]).
+    stitching: bool,
 }
 
 impl<'p> Carrier<'p> {
@@ -97,6 +99,7 @@ impl<'p> Carrier<'p> {
             reached,
             reaching: FxHashMap::default(),
             stitches: crate::stitched::stitches(pages),
+            stitching: crate::stitched::applies(pages),
         }
     }
 
@@ -105,6 +108,7 @@ impl<'p> Carrier<'p> {
     pub(crate) fn merged(&mut self, index: usize) -> Option<(Box<Fragment>, Aliases)> {
         let page = self.pages.get(index)?;
         let (pages, reached, reaching) = (self.pages, &self.reached, &mut self.reaching);
+        let stitching = self.stitching;
         let stitched: Vec<(Fragment, Shape, (Au, Au), bool)> = self
             .stitches
             .get(index)
@@ -126,7 +130,15 @@ impl<'p> Carrier<'p> {
                     Reaching::of(source, (from, to))
                 })
                 .as_ref()?;
-            reaching_into(&reach.content, Au::ZERO, (carried.from, carried.to), Some(reach))
+            // A transformed box shows where its transform moves it (see `stitched`), not by its
+            // untransformed box as well, which drew it twice where both reach onto the page.
+            let moved = stitching && index - carried.page <= crate::stitched::REACH;
+            reaching_into(
+                &reach.content,
+                Au::ZERO,
+                (carried.from, carried.to),
+                (Some(reach), moved),
+            )
         });
         self.reaching.retain(|&source, _| {
             reached
@@ -153,7 +165,7 @@ impl Reaching {
     /// What of `content` (a page's content) lies between `from` and `to`; `None` where nothing
     /// does.
     fn of(content: &Fragment, band: (Au, Au)) -> Option<Self> {
-        let (copy, shape) = reaching_into(content, Au::ZERO, band, None)?;
+        let (copy, shape) = reaching_into(content, Au::ZERO, band, (None, false))?;
         let content = Box::new(copy);
         let mut sources = Aliases::default();
         alias(&content, &shape, &mut sources);
@@ -171,7 +183,7 @@ impl Reaching {
 pub(crate) fn merged(page: &Page, pages: &[Page]) -> Option<(Box<Fragment>, Aliases)> {
     merge(page, Vec::new(), |carried| {
         let source = pages.get(carried.page)?.fragments.first()?;
-        reaching_into(source, Au::ZERO, (carried.from, carried.to), None)
+        reaching_into(source, Au::ZERO, (carried.from, carried.to), (None, false))
     })
 }
 
@@ -224,21 +236,25 @@ fn merge(
 /// A copy of `fragment` (lying `origin` below the top of its page) with only its descendants that
 /// lie between `from` and `to`, or `None` if none does. Where `fragment` is part of what reaches
 /// onto later pages (`reach`), the subtrees that do not reach that far are left alone and the
-/// copies copy the fragments of the page that it copies.
+/// copies copy the fragments of the page that it copies. With `moved`, the boxes that `stitched`
+/// shows where they are moved to are left out.
 fn reaching_into(
     fragment: &Fragment,
     origin: Au,
     (from, to): (Au, Au),
-    reach: Option<&Reaching>,
+    (reach, moved): (Option<&Reaching>, bool),
 ) -> Option<(Fragment, Shape)> {
     if reach.is_some_and(|reach| !reach.extents.may_reach(fragment, origin, (from, to))) {
+        return None;
+    }
+    if moved && crate::stitched::moves(fragment) {
         return None;
     }
     let top = origin + fragment.rect.y;
     let (children, shapes): (Vec<Fragment>, Vec<Shape>) = fragment
         .children
         .iter()
-        .filter_map(|child| reaching_into(child, top, (from, to), reach))
+        .filter_map(|child| reaching_into(child, top, (from, to), (reach, moved)))
         .unzip();
     let reaches = top < to && top + fragment.rect.height > from;
     let own = std::ptr::from_ref(fragment);

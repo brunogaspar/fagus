@@ -28,13 +28,18 @@ pub(crate) struct Stitch {
 }
 
 /// How many pages away from its own page a box is shown at most.
-const REACH: usize = 16;
+pub(crate) const REACH: usize = 16;
+
+/// Whether the boxes of `pages` show on the other pages they are moved onto. Shrunk pages place
+/// their content otherwise; their boxes stay on their pages.
+pub(crate) fn applies(pages: &[Page]) -> bool {
+    pages.len() >= 2 && pages.iter().all(|page| (page.scale - 1.0).abs() <= 1e-6)
+}
 
 /// For each page, the boxes of other pages that show on it.
 pub(crate) fn stitches(pages: &[Page]) -> Vec<Vec<Stitch>> {
     let mut found: Vec<Vec<Stitch>> = vec![Vec::new(); pages.len()];
-    // Shrunk pages place their content otherwise; their boxes stay on their pages.
-    if pages.len() < 2 || pages.iter().any(|page| (page.scale - 1.0).abs() > 1e-6) {
+    if !applies(pages) {
         return found;
     }
     // Where each page area starts in the flow of page areas laid end to end, as tall as layout
@@ -129,7 +134,7 @@ fn collect(
 /// or a fixed box with a transformed box in it, which moves onto the other pages as a whole, as
 /// layout does not repeat it there by its untransformed box (see `Layouter::position`), its
 /// transforms deciding where it lands.
-fn moves(fragment: &Fragment) -> bool {
+pub(crate) fn moves(fragment: &Fragment) -> bool {
     matches!(&fragment.kind, FragmentKind::Box { style, .. }
         if style.has_transform() || style.position == Position::Fixed && transformed(fragment))
 }
@@ -395,5 +400,17 @@ mod tests {
         let css = ".m { position: fixed; top: 280px; left: 0; width: 100px; height: 20px }
                    .m img { transform: translateY(50px) }";
         assert_eq!(images_drawn(css, &body), [0, 1]);
+    }
+
+    #[test]
+    fn draws_transformed_boxes_across_the_end_of_a_page_once() {
+        // An absolutely positioned image across the end of the first page, rotated: what of it
+        // reaches onto the second page shows there once, where its transform puts it, not also
+        // as the content the first page carries onto the second (Chrome 157).
+        let css = ".m { position: absolute; top: 250px; left: 0; transform: rotate(10deg) }";
+        assert_eq!(
+            images_drawn(css, &format!("<img class=m src=i.png>{TWO_PAGES}")),
+            [1, 1]
+        );
     }
 }
