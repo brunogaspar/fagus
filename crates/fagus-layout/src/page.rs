@@ -941,6 +941,7 @@ pub fn paginate(
     // The footnotes, and whether the content has ended with footnotes still waiting for pages.
     let mut notes = crate::footnote::Footnotes::of(tree);
     let mut content_done = false;
+    let mut revisits = Revisits::default();
     loop {
         // Pages for the footnotes left once the content has ended, which have the name of the
         // last page, as pages added for positioned boxes have.
@@ -1272,9 +1273,16 @@ pub fn paginate(
         pages.push(Page::new(content, &page_box, tree, shrink));
         page_boxes.push(page_box);
         counter = numbered;
+        // (A token that the content went on at before, other than this page's, ends the content
+        // as one that does not move on does.)
+        let back = outcome
+            .token
+            .as_ref()
+            .is_some_and(|next| revisits.comes_back(pages.len(), token.as_ref(), next));
         match outcome.token {
             Some(next)
                 if (Some(&next) != token.as_ref() || after_forced)
+                    && !back
                     && pages.len() < MAX_PAGES
                     && fragments < MAX_FRAGMENTS =>
             {
@@ -1758,6 +1766,31 @@ pub fn paginate(
     }
     let numbers = layouter.page_values.take();
     (pages, numbers)
+}
+
+/// The token that the content of the pages went on at after a page whose number is a power of
+/// two. The content goes on further on every page: a token that comes back to an earlier one,
+/// where a bug in layout makes a broken box go back, would make the pages after it repeat those
+/// in between up to [`MAX_PAGES`]. Compared with the token after each page, it finds a cycle of
+/// any length `l` that starts after `s` pages within `2 * max(s, l) + l` pages (Brent's cycle
+/// detection).
+#[derive(Default)]
+struct Revisits {
+    anchor: Option<BreakToken>,
+}
+
+impl Revisits {
+    /// Whether `next`, the token after page `page` (counted from 1), comes back to the token
+    /// kept: not where it is `current`, the token the page started at, which a page that holds
+    /// only the margins after a forced break leaves as it is (see [`paginate`]). Keeps `next`
+    /// where `page` is a power of two.
+    fn comes_back(&mut self, page: usize, current: Option<&BreakToken>, next: &BreakToken) -> bool {
+        let back = current != Some(next) && self.anchor.as_ref() == Some(next);
+        if page.is_power_of_two() {
+            self.anchor = Some(next.clone());
+        }
+        back
+    }
 }
 
 /// Puts a footnote area at the end of the page area, `block` long, into the content of the page.
@@ -3079,6 +3112,37 @@ mod tests {
             margin_box.margin.left,
             LengthPercentageAuto::Length(LengthPercentage::Px(3.0))
         );
+    }
+
+    #[test]
+    fn finds_break_tokens_that_come_back() {
+        let at = |index: usize| BreakToken::at(index, None);
+        // Tokens that go on further never come back, nor does one that a page after a forced
+        // break leaves as it is.
+        let mut revisits = Revisits::default();
+        let mut current = None;
+        for (page, index) in [1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10].into_iter().enumerate() {
+            let next = at(index);
+            assert!(!revisits.comes_back(page + 1, current.as_ref(), &next));
+            current = Some(next);
+        }
+        // Two tokens that follow each other (two pages that lay out the same content again and
+        // again), after a few pages, and a cycle of five pages after many.
+        for (start, length) in [(3, 2), (100, 5)] {
+            let mut revisits = Revisits::default();
+            let mut current = None;
+            let found = (1..MAX_PAGES).find(|&page| {
+                let next = at(if page < start {
+                    page
+                } else {
+                    start + (page - start) % length
+                });
+                let back = revisits.comes_back(page, current.as_ref(), &next);
+                current = Some(next);
+                back
+            });
+            assert!(found.is_some_and(|page| page <= 2 * start.max(length) + length));
+        }
     }
 
     #[test]
