@@ -139,6 +139,8 @@ pub(crate) struct PageFlow {
     pub(crate) out: Vec<Flowing>,
     /// The anchors on each page, in its coordinates.
     pub(crate) anchors: Vec<Vec<crate::anchor::Found>>,
+    /// The first page with anchors (the number of pages where none has any).
+    first_anchors: usize,
     /// Whether a box whose content overflows it is broken where the overflow crosses the end of
     /// a fragmentainer, and the first part of a broken box holds content, as Blink breaks them
     /// in columns (see [`block_extent`] and [`Flowing::requires_content`]).
@@ -205,6 +207,10 @@ impl PageFlow {
             early,
             inline,
             out: Vec::new(),
+            first_anchors: anchors
+                .iter()
+                .position(|anchors| !anchors.is_empty())
+                .unwrap_or(anchors.len()),
             anchors,
             overflow_breaks: false,
             single_round: false,
@@ -701,13 +707,8 @@ impl Layouter<'_> {
                     .iter()
                     .map(|part| part.height)
                     .fold(Au::ZERO, |a, b| a + b);
-                let slack = |part: &ChainPart| {
-                    if flow.early.contains(&key) {
-                        part.slack
-                    } else {
-                        Au::ZERO
-                    }
-                };
+                let early = flow.early.contains(&key);
+                let slack = |part: &ChainPart| if early { part.slack } else { Au::ZERO };
                 let total: Au = parts
                     .iter()
                     .map(|part| part.height - slack(part))
@@ -741,10 +742,12 @@ impl Layouter<'_> {
         };
         // The containing block's origin in the coordinates of this page, for anchors on it.
         let origin = (left, top - flow.starts[page]);
-        // Anchors on earlier pages, moved by the flow of pages to where they lie from this one.
+        // Anchors on earlier pages, moved by the flow of pages to where they lie from this one
+        // (from the first page with any, rather than through thousands of pages without).
         let elsewhere: Vec<crate::anchor::Found> = flow.anchors[..page.min(flow.anchors.len())]
             .iter()
             .enumerate()
+            .skip(flow.first_anchors)
             .flat_map(|(other, anchors)| {
                 let by = flow.starts[other] - flow.starts[page];
                 anchors.iter().map(move |anchor| anchor.moved(by))
