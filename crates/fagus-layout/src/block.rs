@@ -212,6 +212,8 @@ struct Sizes {
     height: Option<Au>,
     /// Whether its height is fixed at that of its content (see [`Layouter::content_sized`]).
     content: bool,
+    /// Where its content may end on the page at least (see [`Layouter::item_rest`]).
+    rest: Option<Au>,
     /// Whether the height it is given does not grow with its content where it breaks (see
     /// [`Layouter::fixed_item_height`]).
     fixed: bool,
@@ -796,6 +798,13 @@ pub struct Layouter<'a> {
     /// of its last child, which the break truncates, leaves room for a break before its bottom
     /// border and padding.
     pub(crate) content_sized: std::cell::Cell<bool>,
+    /// What the flex layout leaves of the height of the item of a column flex container laid out
+    /// next whose height is its content's (see [`Layouter::content_sized`]) where it goes on
+    /// from a page before: the end of its content box on the page if it took all of that room.
+    /// The bottom margin of its last child is truncated at the end of the page, but not above
+    /// there, as in Chrome (the item is as tall as its flexed height at least, and grows to its
+    /// content where that takes more room broken, the margin truncated by the break).
+    pub(crate) item_rest: std::cell::Cell<Option<Au>>,
     /// Whether the block container laid out next is an item of a column flex container whose
     /// height is its content's, with a percentage or content-based flex basis, which is its
     /// content's height there: its own height gives way to that, and percentage heights of its
@@ -1032,6 +1041,7 @@ impl<'a> Layouter<'a> {
             table_frame_breaks: std::cell::Cell::new(false),
             last_line_alone: std::cell::Cell::new(false),
             content_sized: std::cell::Cell::new(false),
+            item_rest: std::cell::Cell::new(None),
             indefinite_basis: std::cell::Cell::new(false),
             fixed_item_height: std::cell::Cell::new(false),
             column_height: std::cell::Cell::new(None),
@@ -1694,6 +1704,7 @@ impl<'a> Layouter<'a> {
             width: width_override,
             height: height_override,
             content: self.content_sized.replace(false),
+            rest: self.item_rest.replace(None),
             fixed: self.fixed_item_height.replace(false),
             indefinite: self.indefinite_basis.replace(false),
         };
@@ -1806,6 +1817,7 @@ impl<'a> Layouter<'a> {
             width: width_override,
             height: height_override,
             content: content_sized,
+            rest: item_rest,
             fixed: fixed_height,
             indefinite: indefinite_basis,
         } = sizes;
@@ -3052,9 +3064,12 @@ impl<'a> Layouter<'a> {
                 // The last child's bottom margin inside the box is truncated at the end of the
                 // page or column, as in Blink (`AdjustedMarginAfterFinalChildFragment`): balanced
                 // columns do not grow for it. An item of a column flex container keeps the
-                // height the flex layout gave it, which has the margin, unbroken.
+                // height the flex layout gave it, which has the margin, unbroken; where it goes
+                // on from a page before, its margin is truncated as well, above the end of the
+                // height the flex layout left it (see `Layouter::item_rest`).
                 _ => match resumed_limit {
-                    Some(limit) if height_override.is_none() && !content_sized => {
+                    Some(limit) if height_override.is_none() && (!content_sized || item_rest.is_some()) => {
+                        let limit = item_rest.map_or(limit, |rest| limit.max(rest));
                         y + previous.resolve().min((limit - y).clamp_non_negative())
                     }
                     _ => y + previous.resolve(),

@@ -200,6 +200,7 @@ struct State {
     table_frame_breaks: bool,
     last_line_alone: bool,
     content_sized: bool,
+    item_rest: Option<Au>,
     fixed_item_height: bool,
     column_height: Option<Au>,
     space_shortage: Option<Au>,
@@ -609,6 +610,7 @@ impl Layouter<'_> {
             table_frame_breaks: self.table_frame_breaks.get(),
             last_line_alone: self.last_line_alone.get(),
             content_sized: self.content_sized.get(),
+            item_rest: self.item_rest.get(),
             fixed_item_height: self.fixed_item_height.get(),
             column_height: self.column_height.get(),
             space_shortage: self.space_shortage.get(),
@@ -657,6 +659,7 @@ impl Layouter<'_> {
         self.table_frame_breaks.set(state.table_frame_breaks);
         self.last_line_alone.set(state.last_line_alone);
         self.content_sized.set(state.content_sized);
+        self.item_rest.set(state.item_rest);
         self.fixed_item_height.set(state.fixed_item_height);
         self.column_height.set(state.column_height);
         self.space_shortage.set(state.space_shortage);

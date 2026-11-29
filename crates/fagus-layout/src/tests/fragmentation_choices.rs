@@ -455,3 +455,21 @@ fn grows_a_column_stretched_in_its_area_with_its_content_where_it_breaks() {
         }
     }
 }
+
+#[test]
+fn truncates_the_last_margin_of_a_column_item_that_goes_on_from_a_page_before() {
+    // The item is 470px tall with the bottom margin of its paragraph, 170px of which are left
+    // for the second page; its content takes 270px there, and the margin, truncated at the end
+    // of the page, makes it no taller: no third page. A margin of 140px leaves 310px of its
+    // height for the second page, the rest of which goes on to a third, as in Chrome.
+    for container in ["display: block", "display: grid"] {
+        for (margin, count) in [(60, 2), (140, 3)] {
+            let pages = render(
+                "",
+                &broken_column(container, &format!("height: 120px; margin-bottom: {margin}px")),
+            );
+            assert_eq!(pages.len(), count, "{container}, {margin}px");
+            assert_eq!(place(&pages, "blue"), Some((1, 0.0, 150.0)), "{container}");
+        }
+    }
+}

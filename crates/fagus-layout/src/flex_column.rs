@@ -775,13 +775,25 @@ impl Layouter<'_> {
                 // A block item's height is its content's: the bottom margin of its last child,
                 // truncated where it breaks, leaves room for a break before its bottom border
                 // and padding (see `Layouter::content_sized`).
-                self.content_sized.set(
-                    height.is_none()
-                        && matches!(
-                            self.tree.get(item.id).kind,
-                            BoxKind::Block { .. } | BoxKind::Inline { .. }
-                        ),
-                );
+                let content_sized = height.is_none()
+                    && matches!(
+                        self.tree.get(item.id).kind,
+                        BoxKind::Block { .. } | BoxKind::Inline { .. }
+                    );
+                self.content_sized.set(content_sized);
+                // Where it goes on from a page before, the rest of its flexed height is the
+                // least it has (see `Layouter::item_rest`).
+                if content_sized && let Some(inner) = inner.as_deref() {
+                    let rest = self.stretched_rest(
+                        item.id,
+                        original.rect.height,
+                        item.containing_width,
+                        Some(inner),
+                    );
+                    let model = self.box_model(&self.tree.get(item.id).style, item.containing_width, None);
+                    self.item_rest
+                        .set(rest.map(|rest| rest - model.padding[BOTTOM] - model.border[BOTTOM]));
+                }
                 let outcome = self.item_part(
                     item,
                     content_limit - y + margin_top,
@@ -790,6 +802,7 @@ impl Layouter<'_> {
                     (height, None),
                 );
                 self.content_sized.set(false);
+                self.item_rest.set(None);
                 self.fixed_item_height.set(false);
                 self.breaks_avoided_items.set(avoided);
                 outcome.map(|outcome| (outcome.fragment, outcome.token))

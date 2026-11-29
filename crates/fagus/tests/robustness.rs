@@ -416,6 +416,22 @@ fn places_a_box_repeated_on_hundreds_of_pages_in_quadratic_time() {
 }
 
 #[test]
+fn lays_out_the_overflowing_item_of_a_column_in_a_grid_once() {
+    // Found by the fuzz target `render`: the column flex container stretched in the grid area
+    // kept the height of its area, which its item outgrew where it broke, and ended there
+    // while the item went on; on the next page it was laid out from its start again, and the
+    // two pages it made followed each other up to the limit of 10,000 pages. Chrome prints
+    // two.
+    let html = "<style>@page{size:99mm}.g{display:grid;grid-template-columns:58mm}\
+                .f{display:flex;flex-direction:column}</style><div class=\"g\"><div class=\"f\">\
+                engtext-transform2mmletter-spang-.02em positionrelative<span>><div>herme \
+                SaunaweteinAromaöl-Peeling Gas Holunderschorle der Poolbar.<h2><dl>r<dd>Fame \
+                Okonkwo<dt>n<dd>><>Ausgestellt<dd>1<dt>t<dt>></dl>b\n";
+    let output = Engine::new().render(&Document::html(html)).expect("rendered");
+    assert_eq!(output.pages, 2);
+}
+
+#[test]
 fn places_thousands_of_boxes_against_anchors_in_quadratic_time() {
     // The anchors on the page were found for each box placed against them, each looked up among
     // all found before: cubic, 13 seconds for 2,000 boxes.
