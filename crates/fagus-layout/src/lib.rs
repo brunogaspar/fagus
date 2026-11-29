@@ -4942,6 +4942,7 @@ mod tests {
     mod positioned_leftovers;
     mod positioned_pages;
     mod positioned_parts;
+    mod positioned_replaced;
     mod print_documents;
     mod ratio_flex_sizing;
     mod report_widgets;
