@@ -418,20 +418,21 @@ impl Layouter<'_> {
             });
             fragment.rect.x += area.x - root.rect.x;
             fragment.rect.y += area.y - root.rect.y;
-            // Chrome places the box on every page in the flow of pages, so that what of it lies
-            // above or below the page area shows on the page before or after; the page area cuts
-            // off the rest. That is what the box paints there, with its transforms: a box with a
-            // transform in it is shown on the other pages it lands on by the painter, as other
-            // transformed boxes are (`fagus-paint`'s `stitched`), and not copied here by its
-            // untransformed box, which the transform could move back onto the page of the box it
-            // copies, drawn there twice (nforst/fagus#13).
+            // Chrome places the box on every page in the flow of pages, so that what of it and
+            // the content overflowing it lies above or below the page area shows on the page
+            // before or after; the page area cuts off the rest. That is what the box paints
+            // there, with its transforms: a box with a transform in it is shown on the other
+            // pages it lands on by the painter, as other transformed boxes are (`fagus-paint`'s
+            // `stitched`), and not copied here by its untransformed box, which the transform
+            // could move back onto the page of the box it copies, drawn there twice
+            // (nforst/fagus#13).
             if let (Some(flow), Some((page, _))) = (flow.as_deref(), fixed)
                 && !transformed(&fragment)
             {
                 let first = known.filter(|_| vertical_static).map_or(0, |&(page, _)| page);
                 let (top, bottom) = (
-                    fragment.rect.y + root.rect.y,
-                    fragment.rect.y + root.rect.y + fragment.rect.height,
+                    fragment.rect.y + root.rect.y - block_extent_above(&fragment),
+                    fragment.rect.y + root.rect.y + block_extent(&fragment),
                 );
                 let start = flow.starts[page];
                 let height = flow.heights[page];
@@ -941,6 +942,22 @@ impl Layouter<'_> {
 fn transformed(fragment: &Fragment) -> bool {
     matches!(&fragment.kind, FragmentKind::Box { style, .. } if style.has_transform())
         || fragment.children.iter().any(transformed)
+}
+
+/// How far the content overflowing `fragment` reaches up above its top (see [`block_extent`]).
+fn block_extent_above(fragment: &Fragment) -> Au {
+    if let FragmentKind::Box { style, .. } = &fragment.kind
+        && (style.overflow_x != fagus_style::values::Overflow::Visible
+            || style.overflow_y != fagus_style::values::Overflow::Visible)
+    {
+        return Au::ZERO;
+    }
+    fragment
+        .children
+        .iter()
+        .filter(|child| !matches!(child.kind, FragmentKind::Placeholder(_)))
+        .map(|child| block_extent_above(child) - child.rect.y)
+        .fold(Au::ZERO, Au::max)
 }
 
 /// How far `fragment` and the content overflowing it reach down from its top: not past the end

@@ -158,6 +158,39 @@ fn shows_fixed_boxes_above_the_page_area_on_the_page_before() {
 }
 
 #[test]
+fn shows_the_content_overflowing_fixed_boxes_on_the_pages_it_reaches() {
+    // The boxes lie inside the page area, 20px tall; what they hold reaches 40px past their
+    // bottom or above their top: it shows on the page after or the page before, as in Chrome
+    // 157, but not out of a box that clips it.
+    let at = |inset: &str, margin: &str, clip: &str| {
+        let (document, pages) = render(
+            &format!(
+                ".t {{ position: fixed; {inset}; height: 20px; width: 100px; {clip} }}
+                 .i {{ height: 40px; margin-top: {margin} }}"
+            ),
+            &format!(
+                "<div>{}</div><div class=t><div class=i></div></div>",
+                numbered(25).replace("<br>", "<br>\n")
+            ),
+        );
+        assert_eq!(pages.len(), 2);
+        pages
+            .iter()
+            .map(|page| tops(page, &document, "t"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        at("top: 260px", "40px", ""),
+        vec![vec![260.0], vec![-40.0, 260.0]]
+    );
+    assert_eq!(at("top: 20px", "-60px", ""), vec![vec![320.0, 20.0], vec![20.0]]);
+    assert_eq!(
+        at("top: 260px", "40px", "overflow: hidden"),
+        vec![vec![260.0], vec![260.0]]
+    );
+}
+
+#[test]
 fn leaves_transformed_fixed_boxes_on_their_pages() {
     // The box reaches 120px below the page area as laid out, but its transform moves it back
     // onto the page: the painter shows a transformed box on the pages it lands on
