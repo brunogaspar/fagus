@@ -12,6 +12,10 @@
 //! form, signatures, page labels, optional content (layers, which then all show), document
 //! metadata and how it opens. The PDF that comes out is an ordinary PDF, neither PDF/A nor PDF/UA.
 //!
+//! On request ([`MergeOptions`]), the link annotations of the pages and the structure trees of
+//! the PDFs are added to the merged PDF afterwards (see `keep`); the merged PDF of PDF/UA-1 files
+//! whose tags it keeps is PDF/UA-1 itself.
+//!
 //! Every page that is to be taken over is checked first as PDF images are: krilla cannot write a
 //! page whose objects cannot be read or that refers to objects that do not exist, and decodes its
 //! content, which may be no larger than Fagus decodes for an image.
@@ -24,6 +28,10 @@ use hayro_syntax::{LoadPdfError, Pdf, PdfVersion};
 
 use crate::pdf_image::{self, Extraction, PdfImageError};
 use crate::{Metadata, PdfError, compact};
+
+mod keep;
+mod objects;
+mod tags;
 
 /// A password no PDF has: a PDF that opens without a password but not with this one is encrypted
 /// (with an owner password only).
@@ -147,6 +155,48 @@ pub struct MergeInput {
     pub pages: Option<PageRanges>,
 }
 
+/// What a merge keeps of the PDFs beyond the content of their pages; nothing by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MergeOptions {
+    /// Keeps the link annotations of the pages: links to URIs, and links to pages of the same
+    /// PDF that the merge takes (to the first time the merged PDF has the page from the same
+    /// input).
+    pub keep_links: bool,
+    /// Keeps the tags of the PDFs: their structure trees, with what is on the pages the merge
+    /// takes, as parts of one structure tree. The merged PDF of PDF/UA-1 files is PDF/UA-1.
+    pub keep_tags: bool,
+}
+
+impl MergeOptions {
+    /// Nothing kept.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keeps the link annotations of the pages, or not.
+    #[must_use]
+    pub fn keep_links(mut self, keep: bool) -> Self {
+        self.keep_links = keep;
+        self
+    }
+
+    /// Keeps the tags of the PDFs, or not.
+    #[must_use]
+    pub fn keep_tags(mut self, keep: bool) -> Self {
+        self.keep_tags = keep;
+        self
+    }
+}
+
+/// A page of the merged PDF: which PDF it comes from (by its index among the PDFs opened), the
+/// input that takes it, and its index in its PDF.
+struct Placed {
+    source: usize,
+    input: usize,
+    page: usize,
+}
+
 /// A merged PDF.
 #[derive(Debug)]
 pub struct Merged {
@@ -156,9 +206,13 @@ pub struct Merged {
 }
 
 /// Merges the pages of `inputs` into one PDF with `metadata` (the title, authors, language,
-/// creation date and so on of the new document; nothing is taken from the inputs). The PDF is
-/// PDF 1.7, or PDF 2.0 if an input is.
-pub fn merge(inputs: &[MergeInput], metadata: &Metadata) -> Result<Merged, PdfError> {
+/// creation date and so on of the new document; nothing is taken from the inputs), keeping what
+/// `options` asks for. The PDF is PDF 1.7, or PDF 2.0 if an input is.
+///
+/// With [`MergeOptions::keep_tags`] and only PDF/UA-1 files, the merged PDF is PDF/UA-1 as well,
+/// which needs a title, and a language unless the files share one: without them, the merge
+/// fails with [`PdfError::Conformance`].
+pub fn merge(inputs: &[MergeInput], metadata: &Metadata, options: MergeOptions) -> Result<Merged, PdfError> {
     if inputs.is_empty() {
         return Err(PdfError::NothingToMerge);
     }
@@ -190,6 +244,33 @@ pub fn merge(inputs: &[MergeInput], metadata: &Metadata) -> Result<Merged, PdfEr
         let pages = sources[source].pages(index, input.pages.as_ref())?;
         taken.push((source, pages));
     }
+    // The merged PDF of PDF/UA-1 files whose tags it keeps is PDF/UA-1, which needs a title and
+    // a language (the one the files share if the merge gives none).
+    let accessible = options.keep_tags && sources.iter().all(|source| declares_pdf_ua(&source.pdf));
+    if accessible {
+        let missing = |what: &str| PdfError::Conformance {
+            standard: "PDF/UA-1".to_owned(),
+            problems: format!("the merged PDF of PDF/UA-1 files that keeps their tags needs {what}"),
+        };
+        if metadata.title.is_none() {
+            return Err(missing("a title"));
+        }
+        let pdfs: Vec<&Pdf> = sources.iter().map(|source| &*source.pdf).collect();
+        if metadata.language.is_none() && keep::common_language(&pdfs).is_none() {
+            return Err(missing("a language, as the files do not share one"));
+        }
+    }
+    let placed: Vec<Placed> = taken
+        .iter()
+        .enumerate()
+        .flat_map(|(input, (source, pages))| {
+            pages.iter().map(move |&page| Placed {
+                source: *source,
+                input,
+                page,
+            })
+        })
+        .collect();
     let configuration = krilla::configure::ConfigurationBuilder::new()
         .with_version(version)
         .finish()
@@ -200,9 +281,8 @@ pub fn merge(inputs: &[MergeInput], metadata: &Metadata) -> Result<Merged, PdfEr
         ..krilla::SerializeSettings::default()
     };
     let mut document = krilla::Document::new_with(settings);
-    let mut count = 0;
+    let count = placed.len();
     for (source, pages) in taken {
-        count += pages.len();
         document.embed_pdf_pages(&sources[source].document, &pages);
     }
     let mut krilla_metadata = krilla::metadata::Metadata::new().producer("Fagus".to_owned());
@@ -229,9 +309,14 @@ pub fn merge(inputs: &[MergeInput], metadata: &Metadata) -> Result<Merged, PdfEr
     }
     document.set_metadata(krilla_metadata);
     fagus_dom::budget::check_time_now();
-    let pdf = document
+    let mut pdf = document
         .finish()
         .map_err(|error| PdfError::Write(error.to_string()))?;
+    if options.keep_links || options.keep_tags {
+        fagus_dom::budget::check_time_now();
+        let pdfs: Vec<&Pdf> = sources.iter().map(|source| &*source.pdf).collect();
+        pdf = keep::keep(&pdf, &pdfs, &placed, options, metadata, accessible)?;
+    }
     // A viewer shows the title in place of the file name, as with the PDFs Fagus renders.
     let catalog: &[(&str, &str)] = if metadata.title.is_some() {
         &[("/ViewerPreferences", "<</DisplayDocTitle true>>")]
@@ -240,6 +325,55 @@ pub fn merge(inputs: &[MergeInput], metadata: &Metadata) -> Result<Merged, PdfEr
     };
     let pdf = compact::compact(&pdf, catalog, None).unwrap_or(pdf);
     Ok(Merged { pdf, pages: count })
+}
+
+/// Whether the XMP metadata of `pdf` declares PDF/UA-1 (`pdfuaid:part` 1).
+fn declares_pdf_ua(pdf: &Pdf) -> bool {
+    use std::io::Read as _;
+    let Some(stream) = pdf
+        .xref()
+        .get::<hayro_syntax::object::Dict<'_>>(pdf.xref().root_id())
+        .and_then(|catalog| catalog.get::<hayro_syntax::object::Stream<'_>>(b"Metadata"))
+    else {
+        return false;
+    };
+    // Metadata is usually not compressed (PDF/A forbids it); compressed with Flate, it is read
+    // to a limit, so that a small stream cannot fill the memory.
+    let raw = stream.raw_data();
+    let metadata = match stream.dict().get::<hayro_syntax::object::Name<'_>>(b"Filter") {
+        None if !stream.dict().contains_key(b"Filter") => raw.into_owned(),
+        Some(filter) if matches!(filter.as_ref(), b"FlateDecode" | b"Fl") => {
+            let mut decoded = Vec::new();
+            let limit = 16 << 20;
+            let mut decoder = flate2::read::ZlibDecoder::new(&raw[..]).take(limit);
+            if decoder.read_to_end(&mut decoded).is_err() {
+                return false;
+            }
+            fagus_dom::budget::charge(fagus_dom::budget::Kind::Resources, decoded.len() as u64);
+            decoded
+        }
+        _ => return false,
+    };
+    std::str::from_utf8(&metadata).is_ok_and(xmp_declares_pdf_ua)
+}
+
+/// Whether XMP metadata declares PDF/UA-1.
+fn xmp_declares_pdf_ua(xmp: &str) -> bool {
+    if !xmp.contains("http://www.aiim.org/pdfua/ns/id/") {
+        return false;
+    }
+    // `<pdfuaid:part>1</pdfuaid:part>`, or `pdfuaid:part="1"` as an attribute.
+    xmp.match_indices(":part").any(|(at, _)| {
+        let rest = xmp[at + 5..].trim_start();
+        let rest = rest.strip_prefix('>').or_else(|| {
+            rest.strip_prefix('=')
+                .map(|rest| rest.trim_start().trim_start_matches(['"', '\'']))
+        });
+        rest.is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with('1') && !rest[1..].starts_with(|character: char| character.is_ascii_digit())
+        })
+    })
 }
 
 /// A PDF to merge, opened once however often it is added.
@@ -326,6 +460,28 @@ fn open(index: usize, data: &Arc<Vec<u8>>) -> Result<Pdf, PdfError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_pdf_ua_in_xmp_metadata() {
+        let namespace = "xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"";
+        for (xmp, declares) in [
+            (format!("<x {namespace}><pdfuaid:part>1</pdfuaid:part></x>"), true),
+            (format!("<x {namespace} pdfuaid:part=\"1\"/>"), true),
+            (format!("<x {namespace} ua:part = '1' />"), true),
+            (
+                format!("<x {namespace}><pdfuaid:part>2</pdfuaid:part></x>"),
+                false,
+            ),
+            (
+                format!("<x {namespace}><pdfuaid:part>12</pdfuaid:part></x>"),
+                false,
+            ),
+            ("<pdfuaid:part>1</pdfuaid:part>".to_owned(), false),
+            (format!("<x {namespace}/>"), false),
+        ] {
+            assert_eq!(xmp_declares_pdf_ua(&xmp), declares, "{xmp}");
+        }
+    }
 
     #[test]
     fn reads_page_ranges() {

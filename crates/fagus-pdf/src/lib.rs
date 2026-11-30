@@ -42,7 +42,7 @@ mod xmp;
 
 pub use encrypt::{Encryption, Permission};
 pub use forms::{ButtonAction, Field, FieldKind, FieldWidget};
-pub use merge::{MergeInput, Merged, PageRanges};
+pub use merge::{MergeInput, MergeOptions, Merged, PageRanges};
 pub use tagging::{Element, Numbering, Owner, Repeat, Role, Scope, Structure};
 pub use view::{InitialView, PageLayout, PageMode, Zoom};
 pub use xmp::Extension;
