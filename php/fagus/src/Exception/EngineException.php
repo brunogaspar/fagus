@@ -99,6 +99,23 @@ final class EngineException extends FagusException
         return new self("{$which} cannot merge PDFs, which needs version ".Engine::MERGE_SINCE.' or later. '.self::installHint());
     }
 
+    /**
+     * The message for a binary older than keeping the links and tags of merged PDFs, which would
+     * merge without them.
+     *
+     * @param  ?string  $binary  the path of the binary
+     * @param  ?string  $version  the version of the binary, if it named one
+     * @param  list<string>  $keeps  the fields of the request it does not know: `keepLinks`, `keepTags`
+     */
+    public static function cannotKeep(?string $binary, ?string $version, array $keeps): self
+    {
+        $which = $binary === null ? 'The fagus binary' : "The fagus binary `{$binary}`";
+        $which .= $version === null || $version === '' ? '' : " (version {$version})";
+        $what = implode(' and ', array_map(static fn (string $keep): string => $keep === 'keepLinks' ? 'links' : 'tags', $keeps));
+
+        return new self("{$which} cannot keep the {$what} of merged PDFs, which needs version ".Engine::MERGE_KEEP_SINCE.' or later. '.self::installHint());
+    }
+
     public static function unexpected(string $kind): self
     {
         return new self("The fagus worker sent an unexpected message `{$kind}`.");

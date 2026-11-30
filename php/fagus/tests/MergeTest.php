@@ -151,6 +151,33 @@ final class MergeTest extends TestCase
     }
 
     #[Test]
+    public function it_keeps_links_and_tags_when_asked(): void
+    {
+        $letter = Fagus::html('<!doctype html><html lang=de><title>Brief</title><h1>Brief</h1><p><a href="https://example.com/">Beispiel</a></p>')
+            ->accessible()
+            ->render();
+        $merge = Fagus::merge([$letter, $letter])->title('Briefe');
+
+        $plain = $merge->render()->bytes();
+        $kept = $merge->keepLinks()->keepTags()->render();
+        $this->assertSame(2, $kept->pages());
+        $this->assertNotSame($plain, $kept->bytes());
+        $this->assertNotSame($kept->bytes(), $merge->keepLinks()->render()->bytes());
+        $this->assertSame($plain, $merge->keepLinks()->keepTags()->keepLinks(false)->keepTags(false)->render()->bytes());
+
+        // The merged PDF of PDF/UA-1 files that keeps their tags is PDF/UA-1, which needs a title.
+        try {
+            Fagus::merge([$letter])->keepTags()->render();
+            $this->fail('Merged PDF/UA-1 files without a title.');
+        } catch (RenderException $exception) {
+            $this->assertSame(
+                'the document does not meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a title',
+                $exception->getMessage(),
+            );
+        }
+    }
+
+    #[Test]
     public function it_sends_each_pdf_once(): void
     {
         $merge = Merge::of(['A', 'B', 'A'])->add('B', '2-')->title('T')->created(new DateTimeImmutable('2026-11-27T13:00:00+01:00'));
@@ -163,5 +190,13 @@ final class MergeTest extends TestCase
             'title' => 'T',
             'created' => '2026-11-27T12:00:00Z',
         ], $header);
+
+        // What to keep goes only when it is asked for.
+        [$header] = $merge->keepLinks()->keepTags()->request(8);
+        $this->assertTrue($header['keepLinks']);
+        $this->assertTrue($header['keepTags']);
+        [$header] = $merge->keepLinks()->keepLinks(false)->keepTags(false)->request(9);
+        $this->assertArrayNotHasKey('keepLinks', $header);
+        $this->assertArrayNotHasKey('keepTags', $header);
     }
 }

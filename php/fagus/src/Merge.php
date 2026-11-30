@@ -19,7 +19,10 @@ use Fagus\Exception\InvalidArgumentException;
  * The pages keep their content, size and rotation. Their links, form fields, comments and
  * signatures are left out, as are the tags, outline, attachments (the invoice XML of Factur-X),
  * layers and metadata of the PDFs; the merged PDF is neither PDF/A nor PDF/UA. Encrypted PDFs
- * cannot be merged.
+ * cannot be merged. {@see self::keepLinks()} keeps the links and {@see self::keepTags()} the tags;
+ * the merged PDF of PDF/UA-1 files whose tags it keeps is PDF/UA-1:
+ *
+ *     Fagus::merge([$letter, $report])->keepLinks()->keepTags()->title('Briefe')->save('briefe.pdf');
  */
 final class Merge
 {
@@ -34,6 +37,10 @@ final class Merge
     private ?string $language = null;
 
     private ?DateTimeInterface $created = null;
+
+    private bool $keepLinks = false;
+
+    private bool $keepTags = false;
 
     private function __construct() {}
 
@@ -127,6 +134,34 @@ final class Merge
     }
 
     /**
+     * Keeps the links of the pages: those to web addresses, and those to pages of the same PDF
+     * that the merge takes, which then lead to the first page of the merged PDF that is that page
+     * of the same input. Links to pages it leaves out, to other files, and those that run scripts
+     * are left out. Needs the binary of release 1.3.0 or later.
+     */
+    public function keepLinks(bool $keep = true): self
+    {
+        $copy = clone $this;
+        $copy->keepLinks = $keep;
+
+        return $copy;
+    }
+
+    /**
+     * Keeps the tags of the PDFs: the structure tree of each, with what is on the pages the merge
+     * takes, becomes a part of the merged PDF's. With only PDF/UA-1 files, the merged PDF is
+     * PDF/UA-1 as well; it then needs a {@see self::title()}, and a {@see self::language()} unless
+     * the files share one. Needs the binary of release 1.3.0 or later.
+     */
+    public function keepTags(bool $keep = true): self
+    {
+        $copy = clone $this;
+        $copy->keepTags = $keep;
+
+        return $copy;
+    }
+
+    /**
      * How many PDFs are added.
      */
     public function count(): int
@@ -209,6 +244,12 @@ final class Merge
             $header['created'] = DateTimeImmutable::createFromInterface($this->created)
                 ->setTimezone(new DateTimeZone('UTC'))
                 ->format('Y-m-d\TH:i:s\Z');
+        }
+        if ($this->keepLinks) {
+            $header['keepLinks'] = true;
+        }
+        if ($this->keepTags) {
+            $header['keepTags'] = true;
         }
 
         return [$header, $blobs];

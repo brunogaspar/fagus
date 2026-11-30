@@ -24,6 +24,9 @@ final class Engine
     /** The first release of the binary that merges PDFs. */
     public const MERGE_SINCE = '1.2.0';
 
+    /** The first release of the binary that keeps the links and tags of merged PDFs. */
+    public const MERGE_KEEP_SINCE = '1.3.0';
+
     /** Seconds a worker gets to end after its input is closed, before it is terminated. */
     private const GRACE = 2.0;
 
@@ -211,7 +214,8 @@ final class Engine
     /**
      * Merges PDFs into one, in the worker as documents render.
      *
-     * @throws EngineException when the binary is older than merging
+     * @throws EngineException when the binary is older than merging, or than keeping the links or
+     *                         tags it is asked to keep
      * @throws RenderException when a PDF cannot be merged (it cannot be read, is encrypted, or
      *                         lacks a page to take), or the merge exceeds its limits
      */
@@ -224,6 +228,11 @@ final class Engine
             throw EngineException::cannotMerge($this->located, $this->version);
         }
         [$header, $blobs] = $merge->request(++$this->requests);
+        // An older binary would ignore what to keep and merge without it.
+        $keeps = array_values(array_intersect(['keepLinks', 'keepTags'], array_keys($header)));
+        if ($keeps !== [] && version_compare((string) $this->version, self::MERGE_KEEP_SINCE, '<') && $this->version !== Release::VERSION) {
+            throw EngineException::cannotKeep($this->located, $this->version, $keeps);
+        }
         $header += $this->limits();
         try {
             $channel->write('M', $header, $blobs);

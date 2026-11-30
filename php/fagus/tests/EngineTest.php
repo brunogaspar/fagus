@@ -235,6 +235,31 @@ final class EngineTest extends TestCase
         $this->assertSame([$before[0], 2], $after);
     }
 
+    #[Test]
+    public function it_refuses_to_keep_links_and_tags_with_a_binary_older_than_keeping(): void
+    {
+        // A binary that merges but would ignore what to keep: nothing is sent.
+        $binary = $this->fake(version: '1.2.0');
+        $engine = new Engine($binary, onWarning: static function (string $warning): void {});
+        foreach ([
+            [Fagus::merge(['%PDF-'])->keepLinks(), 'links'],
+            [Fagus::merge(['%PDF-'])->keepTags(), 'tags'],
+            [Fagus::merge(['%PDF-'])->keepLinks()->keepTags(), 'links and tags'],
+        ] as [$merge, $what]) {
+            try {
+                $merge->render($engine);
+                $this->fail("An older binary was asked to keep the {$what}.");
+            } catch (EngineException $exception) {
+                $this->assertSame(
+                    "The fagus binary `{$binary}` (version 1.2.0) cannot keep the {$what} of merged PDFs, which needs version 1.3.0 or later. "
+                    ."Install the binary of the package's release with `vendor/bin/fagus-install` (in Laravel: `php artisan fagus:install`), "
+                    .'or point FAGUS_BINARY at the binary of version '.Release::VERSION.'.',
+                    $exception->getMessage(),
+                );
+            }
+        }
+    }
+
     /**
      * Renders `$count` documents and returns the process and the number of each in its process.
      *
