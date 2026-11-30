@@ -211,15 +211,20 @@ fn split_last_component(entry: &str) -> (&str, &str) {
                 _ => {}
             }
         }
-        entry[..open]
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-            .map_or(0, |at| at + 1)
+        after_last(&entry[..open], |c| !(c.is_alphanumeric() || c == '-' || c == '_'))
     } else {
-        entry
-            .rfind(|c: char| c.is_whitespace() || c == ')')
-            .map_or(0, |at| at + 1)
+        after_last(entry, |c| c.is_whitespace() || c == ')')
     };
     (&entry[..start], &entry[start..])
+}
+
+/// Where the text after the last character of `text` that `is` holds starts (0 without one),
+/// past the whole character, which may take more than one byte.
+fn after_last(text: &str, is: impl Fn(char) -> bool) -> usize {
+    text.char_indices()
+        .rev()
+        .find(|&(_, c)| is(c))
+        .map_or(0, |(at, c)| at + c.len_utf8())
 }
 
 /// A source size value in CSS pixels: a non-negative length, `calc()` of lengths, or a
@@ -344,6 +349,20 @@ pub fn choose<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_sizes_entries_after_characters_of_more_than_one_byte() {
+        assert_eq!(
+            split_last_component("\u{FFFD}calc(1px)"),
+            ("\u{FFFD}", "calc(1px)")
+        );
+        assert_eq!(split_last_component("é(1px)"), ("", "é(1px)"));
+        assert_eq!(
+            split_last_component("(min-width: 1px)\u{3000}100px"),
+            ("(min-width: 1px)\u{3000}", "100px")
+        );
+        assert_eq!(split_last_component("\u{3000}100px"), ("\u{3000}", "100px"));
+    }
 
     #[test]
     fn parses_srcset_candidates_as_html_does() {
