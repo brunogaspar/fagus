@@ -2,7 +2,8 @@
 # Renders the corpus plain, encrypted, as PDF/A (1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e, 4f), as PDF/UA-1
 # (also encrypted, once without and once with a user password) and as Factur-X invoices, the invoices also signed (with the test keys of tests/signing), the pages with raster images
 # also with their images as JPEGs (--image-quality 80: plain, as PDF/A-1b, 2b and 3u and as
-# PDF/UA-1), and checks
+# PDF/UA-1), merges the PDF/UA-1 files with their links and tags (all of them into one, and each
+# with its pages taken again, `--pages 1-,1`, into another), which makes PDF/UA-1 files too, and checks
 # the files: every one with `qpdf --check` (https://qpdf.sourceforge.io), the signatures with
 # `openssl cms -verify` (tests/signing/verify.py),
 # the PDF/A and PDF/UA files with veraPDF (https://verapdf.org) against the profile of the level
@@ -182,6 +183,20 @@ export -f render
 export fagus fonts root xml pdfs FAGUS_OPTIONS=${FAGUS_OPTIONS:-}
 xargs -P "$jobs" -L 1 bash -c 'render "$@"' _ < "$out/renders.txt"
 
+# The PDF/UA-1 files merged with their links and tags, which makes PDF/UA-1 files too.
+merged=()
+while read -r variant name _; do
+  [[ $variant == ua && -f $pdfs/$name.ua.pdf ]] && merged+=("$pdfs/$name.ua.pdf")
+done < "$out/renders.txt"
+repeated=()
+for pdf in ${merged[@]+"${merged[@]}"}; do repeated+=("$pdf" --pages '1-,1'); done
+for variant in all repeated; do
+  if [[ $variant == all ]]; then files=(${merged[@]+"${merged[@]}"}); else files=(${repeated[@]+"${repeated[@]}"}); fi
+  "$fagus" merge ${files[@]+"${files[@]}"} --keep-links --keep-tags --title "Merged corpus" --language en \
+    -o "$pdfs/merged-$variant.ua-merge.pdf" 2> "$pdfs/merged-$variant.ua-merge.log" || true
+  echo "ua-merge merged-$variant -" >> "$out/renders.txt"
+done
+
 # The files for each veraPDF profile, and the refusals.
 failed=0
 summary=()
@@ -191,7 +206,7 @@ while read -r variant name _; do
   pdf=$pdfs/$name.$variant.pdf
   if [[ ! -f $pdf ]]; then
     log=$pdfs/$name.$variant.log
-    if [[ $variant != plain && $variant != encrypted && $variant != q80 ]] && grep -q '^Error: the document does not meet ' "$log"; then
+    if [[ $variant != plain && $variant != encrypted && $variant != q80 && $variant != ua-merge ]] && grep -q '^Error: the document does not meet ' "$log"; then
       echo "refused as $variant: $name: $(grep -m 1 '^Error: ' "$log" | sed 's/^Error: the document does not meet //')" >> "$out/refused.txt"
     else
       echo "not written as $variant: $name:"
@@ -203,7 +218,7 @@ while read -r variant name _; do
   echo "$pdf" >> "$out/files.all"
   case $variant in
     plain | encrypted | q80) ;;
-    ua | ua-encrypted | ua-q80) echo "$pdf" >> "$out/files.ua1" ;;
+    ua | ua-encrypted | ua-q80 | ua-merge) echo "$pdf" >> "$out/files.ua1" ;;
     *-q80) echo "$pdf" >> "$out/files.${variant%-q80}" ;;
     ua-password)
       # veraPDF reads it decrypted, so qpdf checks the permission PDF/UA asks for (7.16).
