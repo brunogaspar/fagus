@@ -15,6 +15,8 @@ use fagus_layout::{Image, ImageFormat};
 use hayro_syntax::object::{Array, Dict, MaybeRef, Name, ObjRef, Object, Stream};
 use hayro_syntax::{LoadPdfError, Pdf, PdfVersion};
 
+use crate::opening::{self, Unopened};
+
 /// The largest PDF file shown as an image.
 pub const MAX_BYTES: usize = 128 << 20;
 
@@ -70,7 +72,7 @@ pub fn probe(data: Arc<Vec<u8>>, fragment: Option<&str>) -> Result<Image, PdfIma
         return Err(PdfImageError::TooLarge);
     }
     let page = page_of(fragment);
-    let pdf = open(&data)?;
+    let pdf = open(&data, false)?;
     let pages = pdf.pages();
     let Some(chosen) = pages.get(page as usize) else {
         return Err(PdfImageError::NoPage(page + 1, pages.len()));
@@ -105,15 +107,17 @@ pub fn probe(data: Arc<Vec<u8>>, fragment: Option<&str>) -> Result<Image, PdfIma
 }
 
 /// The PDF file `data`, opened as krilla embeds it: one that needs no password (one its owner
-/// only restricts opens without one), of PDF 1.7 at most.
-pub(crate) fn open(data: &Arc<Vec<u8>>) -> Result<Pdf, PdfImageError> {
-    // hayro-syntax panics on a few broken encryption dictionaries (a key longer than its
-    // revision allows): such a file is broken.
-    let pdf = fagus_css::guarded(|| Pdf::new(Arc::clone(data)))
-        .unwrap_or(Err(LoadPdfError::Invalid))
-        .map_err(|error| match error {
-            LoadPdfError::Decryption(_) => PdfImageError::Password,
-            LoadPdfError::Invalid => PdfImageError::Broken,
+/// only restricts opens without one), of PDF 1.7 at most. The memory its pages take is charged
+/// to the budget if `keep` (see [`opening::open`]).
+pub(crate) fn open(data: &Arc<Vec<u8>>, keep: bool) -> Result<Pdf, PdfImageError> {
+    let pdf =
+        opening::open(data, "", fagus_dom::budget::Kind::Images, keep).map_err(|error| match error {
+            Unopened::Load(LoadPdfError::Decryption(_)) => PdfImageError::Password,
+            // hayro-syntax panics on a few broken encryption dictionaries (a key longer than its
+            // revision allows): such a file is broken.
+            Unopened::Load(LoadPdfError::Invalid) | Unopened::Panicked | Unopened::PageTree => {
+                PdfImageError::Broken
+            }
         })?;
     if pdf.version() > PdfVersion::Pdf17 {
         return Err(PdfImageError::Version);
@@ -488,7 +492,7 @@ mod tests {
                 &stream,
             ],
         ));
-        let pdf = open(&data).expect("a PDF");
+        let pdf = open(&data, false).expect("a PDF");
         let page = pdf.pages()[0].raw();
         assert_eq!(content_size_within(page, 8 << 20), Ok(6 << 20));
         // Each stream within the limit, both above it.

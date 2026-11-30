@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use hayro_syntax::{LoadPdfError, Pdf, PdfVersion};
 
+use crate::opening::{self, Unopened};
 use crate::pdf_image::{self, Extraction, PdfImageError};
 use crate::{Metadata, PdfError, compact};
 
@@ -433,19 +434,25 @@ fn open(index: usize, data: &Arc<Vec<u8>>) -> Result<Pdf, PdfError> {
     if !pdf_image::is_pdf(data) {
         return Err(unreadable("it is not a PDF file (it has no `%PDF-` header)"));
     }
-    // hayro-syntax panics on a few broken encryption dictionaries (a key longer than its
-    // revision allows): such a PDF cannot be read.
-    let pdf = fagus_css::guarded(|| Pdf::new(Arc::clone(data)))
-        .unwrap_or(Err(LoadPdfError::Invalid))
-        .map_err(|error| match error {
-            LoadPdfError::Decryption(_) => PdfError::Encrypted { input: index },
-            LoadPdfError::Invalid => unreadable("its structure cannot be read"),
+    let page_tree = || unreadable("its page tree is nested too deeply or has too many pages");
+    let pdf =
+        opening::open(data, "", fagus_dom::budget::Kind::Resources, true).map_err(|error| match error {
+            Unopened::Load(LoadPdfError::Decryption(_)) => PdfError::Encrypted { input: index },
+            // hayro-syntax panics on a few broken encryption dictionaries (a key longer than its
+            // revision allows): such a PDF cannot be read.
+            Unopened::Load(LoadPdfError::Invalid) | Unopened::Panicked => {
+                unreadable("its structure cannot be read")
+            }
+            Unopened::PageTree => page_tree(),
         })?;
     // One that opens without a password but is encrypted all the same restricts what may be
     // done with it (its owner password lifts the restrictions); a merge would drop them.
-    let probed = fagus_css::guarded(|| Pdf::new_with_password(Arc::clone(data), PROBE).err());
-    if !matches!(probed, Some(None | Some(LoadPdfError::Invalid))) {
-        return Err(PdfError::Encrypted { input: index });
+    match opening::open(data, PROBE, fagus_dom::budget::Kind::Resources, false) {
+        Ok(_) | Err(Unopened::Load(LoadPdfError::Invalid)) => {}
+        Err(Unopened::Load(LoadPdfError::Decryption(_)) | Unopened::Panicked) => {
+            return Err(PdfError::Encrypted { input: index });
+        }
+        Err(Unopened::PageTree) => return Err(page_tree()),
     }
     if pdf.pages().is_empty() {
         return Err(unreadable("it has no pages"));

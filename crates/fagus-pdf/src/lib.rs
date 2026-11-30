@@ -18,6 +18,7 @@ mod lossy;
 mod memo;
 pub mod merge;
 mod non_scaling;
+mod opening;
 pub use decode::alpha as image_alpha;
 pub use memo::Images;
 mod outline_font;
@@ -1616,7 +1617,7 @@ fn embedded_pdf(
     let (pdf, document) = pdfs
         .entry(Arc::as_ptr(data) as usize)
         .or_insert_with(|| {
-            let pdf = Arc::new(pdf_image::open(data).ok()?);
+            let pdf = Arc::new(pdf_image::open(data, true).ok()?);
             fagus_dom::budget::charge(fagus_dom::budget::Kind::Images, data.len() as u64);
             Some((Arc::clone(&pdf), krilla::pdf::PdfDocument::new(pdf)))
         })
