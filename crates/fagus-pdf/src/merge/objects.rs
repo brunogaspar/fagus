@@ -5,9 +5,11 @@ use std::fmt::Write as _;
 use hayro_syntax::Pdf;
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object};
 
-/// How deep the objects a value refers to are written into it, and how many at most.
+/// How deep the objects a value refers to are written into it.
 pub(super) const DEPTH: u8 = 4;
+/// How many objects, and how many bytes, a value is written with at most; beyond, `null`.
 const OBJECTS: usize = 256;
+const BYTES: usize = 1 << 20;
 
 /// The object an item of an array or dictionary is, or refers to.
 pub(super) fn resolve<'a>(pdf: &'a Pdf, item: MaybeRef<Object<'a>>) -> Option<Object<'a>> {
@@ -17,17 +19,40 @@ pub(super) fn resolve<'a>(pdf: &'a Pdf, item: MaybeRef<Object<'a>>) -> Option<Ob
     }
 }
 
-/// Writes `object` as a direct object: the objects it refers to are written into it, to `depth`
-/// levels and up to a few hundred objects, and as `null` beyond. Streams, and the objects that
-/// belong to the document's structure (pages, annotations, structure elements), are `null` as
-/// well, so that a value never takes them over.
-pub(super) fn direct(out: &mut String, pdf: &Pdf, object: &Object<'_>, depth: u8) {
-    let mut budget = OBJECTS;
-    write(out, pdf, object, depth, &mut budget);
+/// What is left of the objects and bytes a value may be written with.
+struct Left {
+    objects: usize,
+    /// The length `out` may grow to.
+    end: usize,
 }
 
-fn write(out: &mut String, pdf: &Pdf, object: &Object<'_>, depth: u8, budget: &mut usize) {
-    *budget = budget.saturating_sub(1);
+/// Writes `object` as a direct object: the objects it refers to are written into it, to `depth`
+/// levels, up to a few hundred objects and a mebibyte, and as `null` beyond. Streams, and the
+/// objects that belong to the document's structure (pages, annotations, structure elements), are
+/// `null` as well, so that a value never takes them over. What is written counts against the
+/// memory budget.
+pub(super) fn direct(out: &mut String, pdf: &Pdf, object: &Object<'_>, depth: u8) {
+    let start = out.len();
+    let mut left = Left {
+        objects: OBJECTS,
+        end: start + BYTES,
+    };
+    write(out, pdf, object, depth, &mut left);
+    fagus_dom::budget::charge(fagus_dom::budget::Kind::Resources, (out.len() - start) as u64);
+}
+
+fn write(out: &mut String, pdf: &Pdf, object: &Object<'_>, depth: u8, left: &mut Left) {
+    left.objects = left.objects.saturating_sub(1);
+    // A string is written in hexadecimal, a name with up to three bytes for one.
+    let size = match object {
+        Object::String(value) => 2 * value.as_bytes().len() + 2,
+        Object::Name(value) => 3 * value.as_ref().len() + 1,
+        _ => 8,
+    };
+    if out.len() + size > left.end {
+        out.push_str("null");
+        return;
+    }
     match object {
         Object::Null(_) | Object::Stream(_) => out.push_str("null"),
         Object::Boolean(value) => out.push_str(if *value { "true" } else { "false" }),
@@ -40,7 +65,7 @@ fn write(out: &mut String, pdf: &Pdf, object: &Object<'_>, depth: u8, budget: &m
                 if index > 0 {
                     out.push(' ');
                 }
-                item_value(out, pdf, item, depth, budget);
+                item_value(out, pdf, item, depth, left);
             }
             out.push(']');
         }
@@ -56,22 +81,25 @@ fn write(out: &mut String, pdf: &Pdf, object: &Object<'_>, depth: u8, budget: &m
                 };
                 name(out, key.as_ref());
                 out.push(' ');
-                item_value(out, pdf, item, depth, budget);
+                item_value(out, pdf, item, depth, left);
             }
             out.push_str(">>");
         }
     }
 }
 
-fn item_value(out: &mut String, pdf: &Pdf, item: MaybeRef<Object<'_>>, depth: u8, budget: &mut usize) {
+fn item_value(out: &mut String, pdf: &Pdf, item: MaybeRef<Object<'_>>, depth: u8, left: &mut Left) {
+    if left.objects == 0 || out.len() >= left.end {
+        out.push_str("null");
+        return;
+    }
     match item {
-        MaybeRef::NotRef(object) if *budget > 0 => write(out, pdf, &object, depth, budget),
-        MaybeRef::Ref(_) if depth == 0 || *budget == 0 => out.push_str("null"),
+        MaybeRef::NotRef(object) => write(out, pdf, &object, depth, left),
+        MaybeRef::Ref(_) if depth == 0 => out.push_str("null"),
         MaybeRef::Ref(reference) => match pdf.xref().get::<Object<'_>>(reference.into()) {
-            Some(object) => write(out, pdf, &object, depth - 1, budget),
+            Some(object) => write(out, pdf, &object, depth - 1, left),
             None => out.push_str("null"),
         },
-        MaybeRef::NotRef(_) => out.push_str("null"),
     }
 }
 

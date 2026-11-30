@@ -1337,7 +1337,8 @@ Keep the links too, so that links stay links:
 The tags of PDFs of other programs are kept as well, with their role maps (a type two PDFs map
 differently becomes, in the later one, what it stands for there), attributes and IDs (made
 unique where a PDF is added twice). Marked content in form XObjects, which some programs use, is
-not kept; Fagus does not write any.
+not kept; Fagus does not write any. Elements without a type are left out, and where two elements
+claim the same marked content or link, the first one keeps it.
 
 ### What a merged PDF keeps and what it leaves out
 

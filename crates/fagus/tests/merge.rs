@@ -1273,3 +1273,184 @@ fn keeps_the_tags_of_pdfs_of_other_programs() {
     );
     assert_eq!(structure(&pdf), ["Document", "  Part (fr)", "    Absatz"]);
 }
+
+/// A tagged PDF of one page with the marked content `mcids`, whose structure tree root has the
+/// kids `kids` and the role map `roles`, with the annotations `annots` and the objects `extra`
+/// from number 8 on; with `ua`, its XMP metadata declares PDF/UA-1, and without `tree` it has no
+/// structure tree.
+fn one_page_tagged(
+    kids: &str,
+    roles: &str,
+    annots: &str,
+    mcids: &[usize],
+    extra: &[&str],
+    ua: bool,
+    tree: bool,
+) -> Vec<u8> {
+    let mut content = String::new();
+    for mcid in mcids {
+        let _ = write!(
+            content,
+            "/P <</MCID {mcid}>> BDC BT /F1 12 Tf 20 {} Td (Text) Tj ET EMC ",
+            20 + 5 * mcid
+        );
+    }
+    let xmp = if ua {
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+         <rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"><pdfuaid:part>1</pdfuaid:part>\
+         </rdf:Description></rdf:RDF></x:xmpmeta>"
+    } else {
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>"
+    };
+    let catalog = format!(
+        "<< /Type /Catalog /Pages 2 0 R /Lang (de) /Metadata 7 0 R /MarkInfo << /Marked true >>{} >>",
+        if tree { " /StructTreeRoot 6 0 R" } else { "" }
+    );
+    let mut objects = vec![
+        catalog,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots [{annots}] /Tabs /S >>"
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!("<< /Type /StructTreeRoot /K [{kids}] /RoleMap << {roles} >> >>"),
+        format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+            xmp.len()
+        ),
+    ];
+    objects.extend(extra.iter().map(|object| (*object).to_owned()));
+    handmade(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The kids of the elements of type `role` in the structure tree of `pdf`: MCIDs as numbers,
+/// other kids as `-1`.
+fn kids_of_type(pdf: &[u8], role: &str) -> Vec<Vec<i64>> {
+    let document = Pdf::new(pdf.to_vec()).expect("a PDF hayro reads");
+    document
+        .objects()
+        .into_iter()
+        .filter_map(Object::into_dict)
+        .filter(|dict| {
+            dict.get::<Name<'_>>(b"Type").as_deref() == Some(&b"StructElem"[..])
+                && dict.get::<Name<'_>>(b"S").as_deref() == Some(role.as_bytes())
+        })
+        .map(|element| {
+            kids_of(&element)
+                .iter()
+                .map(|kid| match kid {
+                    Object::Number(mcid) => mcid.as_i64(),
+                    _ => -1,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn copes_with_odd_structure_trees() {
+    // Elements without a type (`/S /`), with kids and without, a role map to the empty name,
+    // marked content and a link that two elements claim, and a link whose rectangle has
+    // indirect numbers.
+    let odd = one_page_tagged(
+        "8 0 R 9 0 R 10 0 R 11 0 R 15 0 R",
+        "/Leer /",
+        "12 0 R",
+        &[0, 3, 4],
+        &[
+            "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [0 << /Type /OBJR /Obj 12 0 R >>] >>",
+            "<< /Type /StructElem /S / /P 6 0 R /K [] >>",
+            "<< /Type /StructElem /S / /P 6 0 R /Pg 3 0 R /K [1 2] >>",
+            "<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /K [0 << /Type /OBJR /Obj 12 0 R >> 3] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [13 0 R 14 0 R 100 40] /A << /S /URI /URI (https://example.com/) >> >>",
+            "20",
+            "20.5",
+            "<< /Type /StructElem /S /Leer /P 6 0 R /Pg 3 0 R /K [4] >>",
+        ],
+        false,
+        true,
+    );
+    let other = one_page_tagged(
+        "8 0 R",
+        "/Leer /P",
+        "",
+        &[0],
+        &["<< /Type /StructElem /S /Leer /P 6 0 R /Pg 3 0 R /K [0] >>"],
+        false,
+        true,
+    );
+    for (first, second) in [(&odd, &other), (&other, &odd)] {
+        let pdf = merged(
+            &Merge::new()
+                .add(first.clone())
+                .add(second.clone())
+                .keep_links(true)
+                .keep_tags(true),
+        );
+        // The elements without a type are left out, the role map to the empty name is not
+        // taken; the first element that claims marked content or a link has it.
+        let tree = structure(&pdf);
+        let odd_part: Vec<&str> = tree
+            .iter()
+            .skip_while(|line| line.as_str() != "    P")
+            .take(3)
+            .map(|line| line.trim())
+            .collect();
+        assert_eq!(odd_part, ["P", "Span", "Leer"], "{tree:?}");
+        assert!(contains(&pdf, "/RoleMap /Leer /P"));
+        assert_eq!(kids_of_type(&pdf, "P"), [vec![0, -1]]);
+        assert_eq!(kids_of_type(&pdf, "Span"), [vec![3]]);
+        let links = links(&pdf);
+        let page = usize::from(first != &odd);
+        assert_eq!(
+            links[page],
+            [(
+                vec![20.0, 20.5, 100.0, 40.0],
+                "uri:https://example.com/".to_owned()
+            )]
+        );
+    }
+}
+
+#[test]
+fn makes_ids_unique_and_values_small_in_linear_time() {
+    // One ID on thousands of elements, and an attribute that refers to one large string again
+    // and again: the IDs get the next free number, and a value is no larger than a mebibyte.
+    let count = 2000;
+    // Object 8 is the string, 9 the figure, 10 on the spans.
+    let mut extra = vec![
+        format!("({})", "x".repeat(2 << 20)),
+        format!(
+            "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /Alt (Bild) /A [{}] /K [{count}] >>",
+            "8 0 R ".repeat(255)
+        ),
+    ];
+    for index in 0..count {
+        extra.push(format!(
+            "<< /Type /StructElem /S /Span /P 6 0 R /Pg 3 0 R /ID (x) /K [{index}] >>"
+        ));
+    }
+    let mut kids = String::new();
+    for index in 0..=count {
+        let _ = write!(kids, "{} 0 R ", 9 + index);
+    }
+    let mcids: Vec<usize> = (0..=count).collect();
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+    let pdf = one_page_tagged(&kids, "", "", &mcids, &extra, false, true);
+    let start = std::time::Instant::now();
+    let merged = merged(&Merge::new().add(pdf.clone()).add(pdf).keep_tags(true));
+    assert!(start.elapsed() < std::time::Duration::from_secs(60));
+    assert!(merged.len() < 8 << 20, "{} bytes", merged.len());
+    for id in ["(x)", "(x-2)", &format!("(x-{})", 2 * count)] {
+        assert!(contains(&merged, id), "{id}");
+    }
+    assert!(!contains(&merged, &format!("(x-{})", 2 * count + 1)));
+    assert_eq!(
+        structure(&merged)
+            .iter()
+            .filter(|line| line.trim() == "Span")
+            .count(),
+        2 * count
+    );
+}

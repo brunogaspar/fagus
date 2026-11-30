@@ -92,7 +92,9 @@ pub(super) fn copy(
         pages,
         marked: vec![BTreeMap::new(); pages.len()],
         annotations: Vec::new(),
+        claimed: HashSet::new(),
         ids: BTreeMap::new(),
+        suffixes: HashMap::new(),
     };
     let document = Node {
         role: b"Document".to_vec(),
@@ -207,7 +209,9 @@ impl Maps {
                         map.keys()
                             .filter_map(|key| {
                                 let to = map.get::<Name<'_>>(key.as_ref())?;
-                                Some((key.as_ref().to_vec(), to.as_ref().to_vec()))
+                                // A mapping from or to the empty name maps nothing.
+                                (!key.as_ref().is_empty() && !to.as_ref().is_empty())
+                                    .then(|| (key.as_ref().to_vec(), to.as_ref().to_vec()))
                             })
                             .collect()
                     })
@@ -273,10 +277,10 @@ enum Kid {
     Node(Node),
 }
 
-/// An element as copied: the node if it stays, whether it had content in its PDF, and whether
-/// some of that content is kept.
+/// A kid as copied: the kid if it stays, whether it had content in its PDF, and whether some of
+/// that content is kept.
 struct Copied {
-    node: Option<Node>,
+    kid: Option<Kid>,
     content: bool,
     kept: bool,
 }
@@ -309,12 +313,7 @@ impl<'a> Copier<'a, '_> {
             for item in items(self.pdf, item) {
                 let copied = self.kid(item, None, 1, &mut visited);
                 kept |= copied.kept;
-                kids.extend(copied.node.map(|node| match node.kids.as_slice() {
-                    // A kid that is marked content or an annotation comes back as a node
-                    // without a type, holding it.
-                    [_] if node.role.is_empty() => node.kids.into_iter().next().expect("a kid"),
-                    _ => Kid::Node(node),
-                }));
+                kids.extend(copied.kid);
             }
         }
         if !kept {
@@ -374,7 +373,7 @@ impl<'a> Copier<'a, '_> {
         visited: &mut HashSet<ObjRef>,
     ) -> Copied {
         let gone = Copied {
-            node: None,
+            kid: None,
             content: false,
             kept: false,
         };
@@ -392,7 +391,7 @@ impl<'a> Copier<'a, '_> {
                 });
             Copied {
                 kept: kept.is_some(),
-                node: kept.map(Node::holding),
+                kid: kept,
                 content: true,
             }
         };
@@ -427,7 +426,7 @@ impl<'a> Copier<'a, '_> {
                     });
                 return Copied {
                     kept: kept.is_some(),
-                    node: kept.map(Node::holding),
+                    kid: kept,
                     content: true,
                 };
             }
@@ -439,15 +438,20 @@ impl<'a> Copier<'a, '_> {
         let Some(role) = dict.get::<Name<'_>>(b"S") else {
             return gone;
         };
+        let role = self
+            .roles
+            .get(role.as_ref())
+            .cloned()
+            .unwrap_or_else(|| role.as_ref().to_vec());
+        // An element without a type is no element: it and what it holds are left out.
+        if role.is_empty() {
+            return gone;
+        }
         fagus_dom::budget::check_time_now();
         fagus_dom::budget::charge(fagus_dom::budget::Kind::Resources, 256);
         let page = own_page.or(page);
         let mut node = Node {
-            role: self
-                .roles
-                .get(role.as_ref())
-                .cloned()
-                .unwrap_or_else(|| role.as_ref().to_vec()),
+            role,
             entries: Vec::new(),
             id: dict
                 .get::<hayro_syntax::object::String<'_>>(b"ID")
@@ -460,18 +464,12 @@ impl<'a> Copier<'a, '_> {
                 let copied = self.kid(item, page, depth + 1, visited);
                 content |= copied.content;
                 kept |= copied.kept;
-                if let Some(kid) = copied.node {
-                    node.kids.push(if kid.role.is_empty() {
-                        kid.kids.into_iter().next().expect("a kid")
-                    } else {
-                        Kid::Node(kid)
-                    });
-                }
+                node.kids.extend(copied.kid);
             }
         }
         if content && !kept {
             return Copied {
-                node: None,
+                kid: None,
                 content,
                 kept,
             };
@@ -489,14 +487,13 @@ impl<'a> Copier<'a, '_> {
             };
             let mut written = String::new();
             objects::direct(&mut written, self.pdf, &value, objects::DEPTH);
-            fagus_dom::budget::charge(fagus_dom::budget::Kind::Resources, written.len() as u64);
             node.entries.push((key.to_vec(), written));
         }
         if let Some(classes) = self.classes(&dict) {
             node.entries.push((b"C".to_vec(), classes));
         }
         Copied {
-            node: Some(node),
+            kid: Some(Kid::Node(node)),
             content,
             kept,
         }
@@ -530,19 +527,6 @@ impl<'a> Copier<'a, '_> {
     }
 }
 
-impl Node {
-    /// A node without a type that holds marked content or an annotation, for the element that
-    /// gets it.
-    fn holding(kid: Kid) -> Self {
-        Self {
-            role: Vec::new(),
-            entries: Vec::new(),
-            id: None,
-            kids: vec![kid],
-        }
-    }
-}
-
 /// The items of `/K`: an array's, or the one value.
 fn items<'a>(pdf: &'a Pdf, item: MaybeRef<Object<'a>>) -> Vec<MaybeRef<Object<'a>>> {
     let array = match &item {
@@ -568,18 +552,47 @@ struct Writer<'u, 'p> {
     marked: Vec<BTreeMap<i64, u32>>,
     /// The link annotations elements refer to, and the elements.
     annotations: Vec<(u32, u32)>,
+    /// The link annotations an element refers to already.
+    claimed: HashSet<u32>,
     /// The IDs of the elements, unique.
     ids: BTreeMap<Vec<u8>, u32>,
+    /// The suffix each ID that came more than once got last.
+    suffixes: HashMap<Vec<u8>, u32>,
 }
 
 impl Writer<'_, '_> {
-    /// Writes `node` with the parent `parent`; returns its number.
+    /// Writes `node` with the parent `parent`; returns its number. Marked content or a link that
+    /// an element written before has already is left out of it: each belongs to one element.
     fn write(&mut self, node: Node, parent: u32) -> u32 {
+        fagus_dom::budget::check_time_now();
         let number = self.update.reserve();
+        let kids: Vec<Kid> = node
+            .kids
+            .into_iter()
+            .filter(|kid| match *kid {
+                Kid::Marked { page, mcid } => match self.marked[page].entry(mcid) {
+                    std::collections::btree_map::Entry::Occupied(_) => false,
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(number);
+                        true
+                    }
+                },
+                Kid::Annotation {
+                    number: annotation, ..
+                } => {
+                    let first = self.claimed.insert(annotation);
+                    if first {
+                        self.annotations.push((annotation, number));
+                    }
+                    first
+                }
+                Kid::Node(_) => true,
+            })
+            .collect();
         let mut body = String::from("<</Type/StructElem/S");
         objects::name(&mut body, &node.role);
         let _ = write!(body, "/P {parent} 0 R");
-        let content_page = node.kids.iter().find_map(|kid| match kid {
+        let content_page = kids.iter().find_map(|kid| match kid {
             Kid::Marked { page, .. } | Kid::Annotation { page, .. } => Some(*page),
             Kid::Node(_) => None,
         });
@@ -592,17 +605,18 @@ impl Writer<'_, '_> {
             body.push_str(value);
         }
         if let Some(mut id) = node.id {
-            // Unique: a PDF taken twice has its IDs twice.
+            // Unique: a PDF taken twice has its IDs twice. Each ID counts on from the suffix it
+            // got last, so that many copies of one take no longer than as many IDs.
             if self.ids.contains_key(&id) {
                 let base = id.clone();
-                let mut count = 2;
+                let count = self.suffixes.entry(base.clone()).or_insert(1);
                 loop {
+                    *count += 1;
                     id.clone_from(&base);
                     id.extend_from_slice(format!("-{count}").as_bytes());
                     if !self.ids.contains_key(&id) {
                         break;
                     }
-                    count += 1;
                 }
             }
             body.push_str("/ID");
@@ -610,7 +624,7 @@ impl Writer<'_, '_> {
             self.ids.insert(id, number);
         }
         body.push_str("/K[");
-        for kid in node.kids {
+        for kid in kids {
             match kid {
                 Kid::Marked { page, mcid } => {
                     if Some(page) == content_page {
@@ -618,7 +632,6 @@ impl Writer<'_, '_> {
                     } else {
                         let _ = write!(body, "<</Type/MCR/Pg {} 0 R/MCID {mcid}>>", self.pages[page]);
                     }
-                    self.marked[page].insert(mcid, number);
                 }
                 Kid::Annotation {
                     page,
@@ -629,7 +642,6 @@ impl Writer<'_, '_> {
                         "<</Type/OBJR/Pg {} 0 R/Obj {annotation} 0 R>>",
                         self.pages[page]
                     );
-                    self.annotations.push((annotation, number));
                 }
                 Kid::Node(kid) => {
                     let kid = self.write(kid, number);
@@ -638,6 +650,7 @@ impl Writer<'_, '_> {
             }
         }
         body.push_str("]>>");
+        fagus_dom::budget::charge(fagus_dom::budget::Kind::Resources, body.len() as u64);
         self.update.set(number, body.into_bytes());
         number
     }

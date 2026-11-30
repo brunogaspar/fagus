@@ -22,6 +22,8 @@ use crate::{Metadata, PdfError, parse, xmp};
 
 /// How deep named destinations and the trees they are in are followed.
 const DEPTH: u8 = 32;
+/// The longest URI of a link kept, in bytes.
+const MAX_URI: usize = 1 << 20;
 
 /// Adds the links and the tags of the pages `placed` (one for each page of `pdf`, in order) of
 /// the PDFs `sources` to the merged PDF `pdf`, as `options` asks. With `accessible`, the merged
@@ -235,17 +237,31 @@ fn page_links<'a>(
         if annot.get::<Name<'_>>(b"Subtype").as_deref() != Some(&b"Link"[..]) {
             continue;
         }
-        let Some(rect) = annot.get::<Object<'_>>(b"Rect") else {
+        // Four numbers, also where they are indirect objects; a link without them is left out.
+        let Some(rect) = annot.get::<Array<'_>>(b"Rect").and_then(|rect| {
+            let numbers: Vec<f64> = rect
+                .raw_iter()
+                .map(|item| match resolve(pdf, item) {
+                    Some(Object::Number(number)) if number.as_f64().is_finite() => Some(number.as_f64()),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            (numbers.len() == 4).then_some(numbers)
+        }) else {
             continue;
         };
         let action = match annot.get::<Dict<'_>>(b"A") {
             Some(action) => match action.get::<Name<'_>>(b"S").as_deref() {
-                Some(b"URI") => action.get::<hayro_syntax::object::String<'_>>(b"URI").map(|uri| {
-                    let mut value = String::from("/A<</S/URI/URI");
-                    objects::string(&mut value, uri.as_bytes());
-                    value.push_str(">>");
-                    value
-                }),
+                // A URI longer than any browser takes is no link.
+                Some(b"URI") => action
+                    .get::<hayro_syntax::object::String<'_>>(b"URI")
+                    .filter(|uri| uri.as_bytes().len() <= MAX_URI)
+                    .map(|uri| {
+                        let mut value = String::from("/A<</S/URI/URI");
+                        objects::string(&mut value, uri.as_bytes());
+                        value.push_str(">>");
+                        value
+                    }),
                 Some(b"GoTo") => action
                     .get::<Object<'_>>(b"D")
                     .and_then(|destination| goto(pdf, destination, destinations, by_object, target, DEPTH)),
@@ -258,8 +274,14 @@ fn page_links<'a>(
         let Some(action) = action else {
             continue;
         };
-        let mut dictionary = format!("<</Type/Annot/Subtype/Link/P {number} 0 R/Rect ");
-        objects::direct(&mut dictionary, pdf, &rect, 0);
+        let mut dictionary = format!("<</Type/Annot/Subtype/Link/P {number} 0 R/Rect[");
+        for (index, value) in rect.into_iter().enumerate() {
+            if index > 0 {
+                dictionary.push(' ');
+            }
+            objects::number(&mut dictionary, value);
+        }
+        dictionary.push(']');
         for key in ["Border", "BS", "C", "H", "F", "Contents", "QuadPoints", "M"] {
             if let Some(value) = annot.get::<Object<'_>>(key.as_bytes()) {
                 let _ = write!(dictionary, "/{key} ");
