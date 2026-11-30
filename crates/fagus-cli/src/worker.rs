@@ -643,6 +643,65 @@ mod tests {
     }
 
     #[test]
+    fn merges_keeping_links_and_tags() {
+        // A PDF/UA file with a link, rendered first by the same worker.
+        let html = b"<!doctype html><html lang=de><title>Brief</title><h1>Brief</h1>\
+            <p><a href='https://example.com/'>Beispiel</a></p>";
+        let input = frame(
+            RENDER,
+            &json!({ "id": 1, "html": 0, "accessible": true, "created": "2026-11-02T12:00:00Z" }),
+            &[html],
+        );
+        let output = Shared::default();
+        serve(engine(), io::Cursor::new(input), output.clone()).expect("served");
+        let rendered = frames(&output.0.lock().expect("lock"));
+        let letter = rendered[1].blobs[0].clone();
+
+        let mut input = Vec::new();
+        for header in [
+            json!({ "id": 2, "inputs": [{ "blob": 0 }, { "blob": 0 }], "title": "Briefe", "keepLinks": true, "keepTags": true }),
+            json!({ "id": 3, "inputs": [{ "blob": 0 }, { "blob": 0 }], "title": "Briefe", "keepLinks": false, "keepTags": null }),
+            json!({ "id": 4, "inputs": [{ "blob": 0 }], "keepTags": true }),
+            json!({ "id": 5, "inputs": [{ "blob": 0 }], "keepLinks": "ja" }),
+        ] {
+            input.extend(frame(MERGE, &header, &[&letter]));
+        }
+        let output = Shared::default();
+        serve(engine(), io::Cursor::new(input), output.clone()).expect("served");
+        let frames = frames(&output.0.lock().expect("lock"));
+        assert_eq!(kinds(&frames), "HPPEE");
+        // What `fagus::Merge` writes with the same options.
+        let letter = Arc::new(letter);
+        let merge = fagus::Merge::new()
+            .add(Arc::clone(&letter))
+            .add(letter)
+            .title("Briefe");
+        let kept = merge
+            .clone()
+            .keep_links(true)
+            .keep_tags(true)
+            .write()
+            .expect("merged")
+            .pdf;
+        let plain = merge.write().expect("merged").pdf;
+        assert_ne!(kept, plain);
+        assert_eq!(frames[1].blobs[0], kept);
+        assert_eq!(frames[2].blobs[0], plain);
+        assert_eq!(
+            frames[3].header["message"],
+            "the document does not meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a title"
+        );
+        assert_eq!(frames[3].header["id"], 4);
+        assert!(
+            frames[4].header["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("invalid request: invalid type")),
+            "{}",
+            frames[4].header["message"]
+        );
+    }
+
+    #[test]
     fn ends_at_a_frame_cut_short() {
         // A frame that claims a gigabyte and ends after a few bytes.
         let mut input = ((1u32 << 30) - 1).to_le_bytes().to_vec();

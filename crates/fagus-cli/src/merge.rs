@@ -22,6 +22,12 @@ struct Request {
     language: Option<String>,
     #[serde(default)]
     created: Option<String>,
+    /// Since 1.3.0.
+    #[serde(default)]
+    keep_links: Option<bool>,
+    /// Since 1.3.0.
+    #[serde(default)]
+    keep_tags: Option<bool>,
     /// The memory budget in bytes (0 for none), if not the worker's.
     #[serde(default)]
     memory_budget: Option<u64>,
@@ -89,7 +95,9 @@ fn merge(
         serde_json::from_value(header).map_err(|error| refuse(format!("invalid request: {error}")))?;
     // A data block may be added more than once (the same terms after each invoice).
     let blobs: Vec<std::sync::Arc<Vec<u8>>> = blobs.into_iter().map(std::sync::Arc::new).collect();
-    let mut merge = fagus::Merge::new();
+    let mut merge = fagus::Merge::new()
+        .keep_links(request.keep_links.unwrap_or(false))
+        .keep_tags(request.keep_tags.unwrap_or(false));
     for input in request.inputs {
         let data = blobs
             .get(input.blob)
