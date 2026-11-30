@@ -1,5 +1,6 @@
 //! Merges arbitrary PDF data (its cross-reference table or stream, objects, page tree, encryption
-//! and content streams): every page of it, then its second page and its first again after it.
+//! and content streams): every page of it, then its second page and its first again after it;
+//! once plain, once keeping its links and tags (its annotations, destinations and structure tree).
 #![no_main]
 
 use fagus::{Error, Merge};
@@ -18,8 +19,11 @@ fuzz_target!(|data: &[u8]| {
         .add_pages(pdf, "2,1".parse().expect("pages"))
         .limits(fagus_fuzz::LIMITS);
     // Merging may fail for a reason (a PDF that cannot be read, a page it lacks, a budget that
-    // ran out), but never with an internal error, which is a bug.
-    if let Err(Error::Internal(message)) = merge.write() {
-        panic!("internal error: {message}");
+    // ran out, a PDF/UA file without a title to keep the tags of), but never with an internal
+    // error, which is a bug.
+    for merge in [merge.clone(), merge.keep_links(true).keep_tags(true)] {
+        if let Err(Error::Internal(message)) = merge.write() {
+            panic!("internal error: {message}");
+        }
     }
 });

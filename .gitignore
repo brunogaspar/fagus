@@ -3,6 +3,7 @@
 /bench/results
 *.pdf
 !tests/corpus/**/*.pdf
+!fuzz/seeds/**/*.pdf
 .DS_Store
 /vendor/
 /composer.lock

@@ -121,6 +121,8 @@ struct Merge {
     /// Whether the PDFs of the tests come first among the data blocks.
     fixtures: bool,
     created: Option<Word>,
+    keep_links: Option<bool>,
+    keep_tags: Option<bool>,
     limits: Option<(u16, u16)>,
     blobs: Vec<Vec<u8>>,
 }
@@ -154,6 +156,8 @@ impl Merge {
             "created",
             self.created.as_ref().map(|date| date.of(DATES)),
         );
+        optional(&mut map, "keepLinks", self.keep_links.map(Value::from));
+        optional(&mut map, "keepTags", self.keep_tags.map(Value::from));
         if let Some((kib, milliseconds)) = self.limits {
             map.insert("memoryBudget".to_owned(), Value::from((u64::from(kib) + 1) << 10));
             map.insert("timeLimit".to_owned(), Value::from(u64::from(milliseconds) + 1));
