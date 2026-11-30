@@ -118,6 +118,21 @@ final class FagusTest extends TestCase
     }
 
     #[Test]
+    public function it_keeps_the_links_and_tags_of_merged_pdfs(): void
+    {
+        $letter = Fagus::html('<!doctype html><html lang=de><title>Brief</title><p><a href="https://example.com/">Beispiel</a></p>');
+        $merge = Fagus::merge([$letter, $letter])->title('Briefe');
+
+        $kept = $merge->keepLinks()->keepTags();
+        [$header] = $kept->merge()->request(1);
+        $this->assertTrue($header['keepLinks']);
+        $this->assertTrue($header['keepTags']);
+        $this->assertSame(2, $kept->render()->pages());
+        $this->assertNotSame($merge->render()->bytes(), $kept->render()->bytes());
+        $this->assertSame($merge->render()->bytes(), $kept->keepLinks(false)->keepTags(false)->render()->bytes());
+    }
+
+    #[Test]
     public function it_shares_one_engine(): void
     {
         $this->assertSame($this->app->make(Engine::class), Fagus::engine());

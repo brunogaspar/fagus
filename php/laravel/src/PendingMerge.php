@@ -78,6 +78,23 @@ final class PendingMerge implements Responsable
     }
 
     /**
+     * Keeps the links of the pages (see {@see Merge::keepLinks()}).
+     */
+    public function keepLinks(bool $keep = true): self
+    {
+        return $this->with($this->merge->keepLinks($keep));
+    }
+
+    /**
+     * Keeps the tags of the PDFs; the merged PDF of PDF/UA-1 files is PDF/UA-1 then (see
+     * {@see Merge::keepTags()}).
+     */
+    public function keepTags(bool $keep = true): self
+    {
+        return $this->with($this->merge->keepTags($keep));
+    }
+
+    /**
      * The file name for downloads and the browser.
      */
     public function name(string $filename): self
