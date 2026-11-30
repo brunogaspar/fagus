@@ -2,8 +2,9 @@
 # Renders the corpus plain, encrypted, as PDF/A (1b, 2a, 2b, 2u, 3a, 3b, 3u, 4, 4e, 4f), as PDF/UA-1
 # (also encrypted, once without and once with a user password) and as Factur-X invoices, the invoices also signed (with the test keys of tests/signing), the pages with raster images
 # also with their images as JPEGs (--image-quality 80: plain, as PDF/A-1b, 2b and 3u and as
-# PDF/UA-1), merges the PDF/UA-1 files with their links and tags (all of them into one, and each
-# with its pages taken again, `--pages 1-,1`, into another), which makes PDF/UA-1 files too, and checks
+# PDF/UA-1), merges the PDF/UA-1 files with their links and tags (all of them into one, each
+# with its pages taken again, `--pages 1-,1`, into another, and each of more than one page from
+# its second page on, `--pages 2-,1`, into a third), which makes PDF/UA-1 files too, and checks
 # the files: every one with `qpdf --check` (https://qpdf.sourceforge.io), the signatures with
 # `openssl cms -verify` (tests/signing/verify.py),
 # the PDF/A and PDF/UA files with veraPDF (https://verapdf.org) against the profile of the level
@@ -189,9 +190,18 @@ while read -r variant name _; do
   [[ $variant == ua && -f $pdfs/$name.ua.pdf ]] && merged+=("$pdfs/$name.ua.pdf")
 done < "$out/renders.txt"
 repeated=()
-for pdf in ${merged[@]+"${merged[@]}"}; do repeated+=("$pdf" --pages '1-,1'); done
-for variant in all repeated; do
-  if [[ $variant == all ]]; then files=(${merged[@]+"${merged[@]}"}); else files=(${repeated[@]+"${repeated[@]}"}); fi
+later=()
+for pdf in ${merged[@]+"${merged[@]}"}; do
+  repeated+=("$pdf" --pages '1-,1')
+  # The pages after the first, and the first after them, which cuts tables and sections.
+  if [[ $("$QPDF" --show-npages "$pdf") -gt 1 ]]; then later+=("$pdf" --pages '2-,1'); fi
+done
+for variant in all repeated later; do
+  case $variant in
+    all) files=(${merged[@]+"${merged[@]}"}) ;;
+    repeated) files=(${repeated[@]+"${repeated[@]}"}) ;;
+    later) files=(${later[@]+"${later[@]}"}) ;;
+  esac
   "$fagus" merge ${files[@]+"${files[@]}"} --keep-links --keep-tags --title "Merged corpus" --language en \
     -o "$pdfs/merged-$variant.ua-merge.pdf" 2> "$pdfs/merged-$variant.ua-merge.log" || true
   echo "ua-merge merged-$variant -" >> "$out/renders.txt"
