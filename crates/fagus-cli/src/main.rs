@@ -142,6 +142,14 @@ enum Command {
         /// The creation date written into the PDF, e.g. `2026-11-13T12:00:00Z` (default: none).
         #[arg(long)]
         created: Option<String>,
+        /// Keep the links of the pages: to web addresses, and to pages of the same file that the
+        /// merge takes.
+        #[arg(long)]
+        keep_links: bool,
+        /// Keep the tags of the files (their logical structure); the merged PDF of PDF/UA-1
+        /// files is PDF/UA-1 then, which needs `--title`.
+        #[arg(long)]
+        keep_tags: bool,
         #[command(flatten)]
         limits: LimitArgs,
         #[command(flatten)]
@@ -791,6 +799,8 @@ fn main() -> Result<()> {
             authors,
             language,
             created,
+            keep_links,
+            keep_tags,
             limits,
             confinement,
         } => {
@@ -809,7 +819,10 @@ fn main() -> Result<()> {
                     .zip(pages)
                     .collect::<Vec<_>>(),
             )?;
-            let mut merge = fagus::Merge::new().limits(limits.limits());
+            let mut merge = fagus::Merge::new()
+                .keep_links(keep_links)
+                .keep_tags(keep_tags)
+                .limits(limits.limits());
             for (path, pages) in inputs.iter().zip(selections) {
                 let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
                 merge = match pages {
@@ -1161,6 +1174,31 @@ mod tests {
         assert!(
             Cli::try_parse_from(["fagus", "render", "a.html", "-o", "a.pdf", "--sign-reason", "x"]).is_err()
         );
+    }
+
+    #[test]
+    fn keeps_links_and_tags_of_merged_files_when_asked() {
+        let parse = |arguments: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["fagus", "merge", "a.pdf", "b.pdf", "-o", "c.pdf"]
+                    .iter()
+                    .chain(arguments),
+            )
+            .expect("parsed");
+            let Command::Merge {
+                keep_links,
+                keep_tags,
+                ..
+            } = cli.command
+            else {
+                panic!("not merge");
+            };
+            (keep_links, keep_tags)
+        };
+        assert_eq!(parse(&[]), (false, false));
+        assert_eq!(parse(&["--keep-links"]), (true, false));
+        assert_eq!(parse(&["--keep-tags", "--keep-links"]), (true, true));
+        assert!(Cli::try_parse_from(["fagus", "merge", "a.pdf", "-o", "c.pdf", "--keep-tags=no"]).is_err());
     }
 
     #[test]
