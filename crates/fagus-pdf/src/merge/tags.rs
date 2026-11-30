@@ -103,6 +103,7 @@ pub(super) fn copy(
         entries: Vec::new(),
         id: None,
         kids: parts.into_iter().map(Kid::Node).collect(),
+        kept: true,
     };
     let document = writer.write(document, root);
 
@@ -289,12 +290,14 @@ impl Maps {
     }
 }
 
-/// A structure element to write: its type, its other entries (written), its ID and its kids.
+/// A structure element to write: its type, its other entries (written), its ID, its kids, and
+/// whether some of its content in its PDF is kept.
 struct Node {
     role: Vec<u8>,
     entries: Vec<(Vec<u8>, String)>,
     id: Option<Vec<u8>>,
     kids: Vec<Kid>,
+    kept: bool,
 }
 
 /// A kid of a structure element: marked content on a page of the merged PDF (by its index), a
@@ -305,12 +308,14 @@ enum Kid {
     Node(Node),
 }
 
-/// A kid as copied: the kid if it stays, whether it had content in its PDF, and whether some of
-/// that content is kept.
+/// A kid as copied: the kid if it stays, whether it had content in its PDF, whether some of
+/// that content is kept, and whether it is needed all the same (a heading, which stays empty, so
+/// that the headings keep their order of levels).
 struct Copied {
     kid: Option<Kid>,
     content: bool,
     kept: bool,
+    needed: bool,
 }
 
 /// Copies the structure tree of a PDF for a run of its pages.
@@ -368,6 +373,7 @@ impl<'a> Copier<'a, '_> {
                 entries: Vec::new(),
                 id: None,
                 kids,
+                kept: true,
             },
         };
         part.role = b"Part".to_vec();
@@ -404,6 +410,7 @@ impl<'a> Copier<'a, '_> {
             kid: None,
             content: false,
             kept: false,
+            needed: false,
         };
         let reference = item.as_obj_ref();
         let Some(object) = resolve(self.pdf, item) else {
@@ -421,6 +428,7 @@ impl<'a> Copier<'a, '_> {
                 kept: kept.is_some(),
                 kid: kept,
                 content: true,
+                needed: false,
             }
         };
         let dict = match object {
@@ -456,6 +464,7 @@ impl<'a> Copier<'a, '_> {
                     kept: kept.is_some(),
                     kid: kept,
                     content: true,
+                    needed: false,
                 };
             }
             _ => {}
@@ -485,23 +494,35 @@ impl<'a> Copier<'a, '_> {
                 .get::<hayro_syntax::object::String<'_>>(b"ID")
                 .map(|id| id.as_bytes().to_vec()),
             kids: Vec::new(),
+            kept: false,
         };
-        let (mut content, mut kept) = (false, false);
+        let (mut content, mut kept, mut needed) = (false, false, false);
         if let Some(item) = dict.get_raw::<Object<'_>>(b"K") {
             for item in items(self.pdf, item) {
                 let copied = self.kid(item, page, depth + 1, visited);
                 content |= copied.content;
                 kept |= copied.kept;
+                needed |= copied.needed;
                 node.kids.extend(copied.kid);
             }
         }
-        if content && !kept {
+        node.kept = kept;
+        // An element whose content is all on pages the run leaves out is left out, but for a
+        // heading, which stays empty with the elements around it, so that the levels of the
+        // headings go on in order, and for the parts of a table, which keeps the rows of the
+        // pages taken and those that cells of them span from before (see `trim_rows`).
+        let role = self.stands_for(&node.role);
+        let heading = matches!(role, b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6");
+        let table_part = matches!(role, b"TR" | b"TH" | b"TD" | b"THead" | b"TBody" | b"TFoot");
+        if content && !kept && !needed && !heading && !table_part {
             return Copied {
                 kid: None,
                 content,
                 kept,
+                needed,
             };
         }
+        let needed = kept || needed || heading;
         for key in dict.keys() {
             let key = key.as_ref();
             if matches!(
@@ -520,11 +541,99 @@ impl<'a> Copier<'a, '_> {
         if let Some(classes) = self.classes(&dict) {
             node.entries.push((b"C".to_vec(), classes));
         }
+        if self.stands_for(&node.role) == b"Table" {
+            self.trim_table(&mut node);
+        }
         Copied {
             kid: Some(Kid::Node(node)),
             content,
             kept,
+            needed,
         }
+    }
+
+    /// Keeps of the rows of `table` (directly in it, or in its head, bodies and foot) those from
+    /// the first to the last with content on the pages of the run, and those before that a cell
+    /// of them spans from, as rows of empty cells; the `RowSpan` of a cell that reaches past the
+    /// last row kept is shortened. A head, body or foot without rows goes.
+    fn trim_table(&self, table: &mut Node) {
+        let is_section = |kid: &Kid| matches!(kid, Kid::Node(node) if matches!(self.stands_for(&node.role), b"THead" | b"TBody" | b"TFoot"));
+        if table.kids.iter().any(is_section) {
+            for kid in &mut table.kids {
+                if let Kid::Node(section) = kid
+                    && matches!(self.stands_for(&section.role), b"THead" | b"TBody" | b"TFoot")
+                {
+                    let kids = std::mem::take(&mut section.kids);
+                    section.kids = self.trim_rows(kids);
+                }
+            }
+            table.kids.retain(|kid| match kid {
+                Kid::Node(section) if is_section(kid) => section
+                    .kids
+                    .iter()
+                    .any(|row| matches!(row, Kid::Node(row) if self.stands_for(&row.role) == b"TR")),
+                _ => true,
+            });
+        } else {
+            let kids = std::mem::take(&mut table.kids);
+            table.kids = self.trim_rows(kids);
+        }
+    }
+
+    /// The kids of a table or a part of it with the rows `trim_table` keeps.
+    fn trim_rows(&self, kids: Vec<Kid>) -> Vec<Kid> {
+        let is_row = |kid: &Kid| matches!(kid, Kid::Node(node) if self.stands_for(&node.role) == b"TR");
+        let rows: Vec<usize> = (0..kids.len()).filter(|&index| is_row(&kids[index])).collect();
+        let kept: Vec<usize> = (0..rows.len())
+            .filter(|&row| matches!(&kids[rows[row]], Kid::Node(node) if node.kept))
+            .collect();
+        let (Some(&first), Some(&last)) = (kept.first(), kept.last()) else {
+            return kids.into_iter().filter(|kid| !is_row(kid)).collect();
+        };
+        let span = |row: usize| match &kids[rows[row]] {
+            Kid::Node(node) => node
+                .kids
+                .iter()
+                .filter_map(|cell| match cell {
+                    Kid::Node(cell) => Some(row_span(cell)),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(1),
+            _ => 1,
+        };
+        let mut first = first;
+        for row in (0..first).rev() {
+            if row + span(row) > first {
+                first = row;
+            }
+        }
+        let (first_kid, last_kid) = (rows[first], rows[last]);
+        let mut row = 0;
+        let mut out = Vec::with_capacity(kids.len());
+        for (index, mut kid) in kids.into_iter().enumerate() {
+            if !is_row(&kid) {
+                out.push(kid);
+                continue;
+            }
+            row += 1;
+            if index < first_kid || index > last_kid {
+                continue;
+            }
+            let left = last + 2 - row;
+            if let Kid::Node(node) = &mut kid {
+                for cell in &mut node.kids {
+                    let Kid::Node(cell) = cell else { continue };
+                    for (key, value) in &mut cell.entries {
+                        if key == b"A" {
+                            *value = clamp_row_span(value, left);
+                        }
+                    }
+                }
+            }
+            out.push(kid);
+        }
+        out
     }
 
     /// The `/C` of an element without the classes that are dropped.
@@ -553,6 +662,41 @@ impl<'a> Copier<'a, '_> {
         out.push(']');
         (out != "[]").then_some(out)
     }
+}
+
+/// The `RowSpan` of a cell, 1 if it has none.
+fn row_span(cell: &Node) -> usize {
+    cell.entries
+        .iter()
+        .filter(|(key, _)| key == b"A")
+        .filter_map(|(_, value)| {
+            let at = value.find("/RowSpan ")? + "/RowSpan ".len();
+            let digits: String = value[at..].chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<usize>().ok()
+        })
+        .max()
+        .unwrap_or(1)
+        .clamp(1, 1 << 16)
+}
+
+/// Attributes (`/A`, as written) with each `RowSpan` larger than `left` made `left`.
+fn clamp_row_span(attributes: &str, left: usize) -> String {
+    let mut out = String::with_capacity(attributes.len());
+    let mut rest = attributes;
+    while let Some(at) = rest.find("/RowSpan ") {
+        let (before, after) = rest.split_at(at + "/RowSpan ".len());
+        out.push_str(before);
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        match after[..digits].parse::<usize>() {
+            Ok(span) if span > left => {
+                let _ = write!(out, "{left}");
+            }
+            _ => out.push_str(&after[..digits]),
+        }
+        rest = &after[digits..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The items of `/K`: an array's, or the one value.

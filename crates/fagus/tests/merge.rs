@@ -1091,7 +1091,8 @@ fn keeps_the_tags_of_pdf_ua_files_as_pdf_ua() {
         parts,
         ["  Part (de)", "  Part (en)", "  Part (de)", "  Part (de)"]
     );
-    // The second PDF's second page has the h2 and its paragraph, not the h1 and the list.
+    // The second PDF's second page has the h2 and its paragraph, not the list; the h1 of the
+    // first page stays, empty, so that the headings go on in order.
     let second_part: Vec<&str> = tree
         .iter()
         .skip_while(|line| *line != "  Part (en)")
@@ -1099,14 +1100,7 @@ fn keeps_the_tags_of_pdf_ua_files_as_pdf_ua() {
         .take_while(|line| !line.starts_with("  Part"))
         .map(|line| line.trim())
         .collect();
-    assert!(
-        second_part.contains(&"H2") && second_part.contains(&"Link"),
-        "{second_part:?}"
-    );
-    assert!(
-        !second_part.contains(&"H1") && !second_part.contains(&"L"),
-        "{second_part:?}"
-    );
+    assert_eq!(second_part, ["H1", "H2", "P", "Link"]);
     assert!(declares_pdf_ua(&pdf));
     verapdf_ua1(&pdf);
 
@@ -1499,4 +1493,195 @@ fn declares_pdf_ua_only_where_the_tags_are_kept_whole() {
     // Without the links, the link without a tag does not matter.
     let pdf = merged(&ua("8 0 R", "9 0 R", &[paragraph, link], true).keep_links(false));
     assert!(declares_pdf_ua(&pdf));
+}
+
+#[test]
+fn keeps_the_cells_of_a_row_broken_across_pages() {
+    // A table whose second row breaks across the pages: its first cell is on both, its second
+    // only on the first page. Taking the second page keeps the row with both cells, the second
+    // one empty, so that the rows keep their number of columns.
+    let content = |mcids: &[usize]| {
+        let mut content = String::new();
+        for mcid in mcids {
+            let _ = write!(
+                content,
+                "/P <</MCID {mcid}>> BDC BT /F1 12 Tf 20 {} Td (Text) Tj ET EMC ",
+                20 + 15 * mcid
+            );
+        }
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    let table = handmade(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /Lang (de) >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << /Font << /F1 5 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /StructTreeRoot /K [9 0 R] >>",
+        &content(&[0, 1, 2, 3]),
+        &content(&[0]),
+        "<< /Type /StructElem /S /Table /P 6 0 R /K [10 0 R 11 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 9 0 R /K [12 0 R 13 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 9 0 R /K [14 0 R 15 0 R] >>",
+        "<< /Type /StructElem /S /TD /P 10 0 R /Pg 3 0 R /K [0] >>",
+        "<< /Type /StructElem /S /TD /P 10 0 R /Pg 3 0 R /K [1] >>",
+        "<< /Type /StructElem /S /TD /P 11 0 R /Pg 3 0 R /K [2 << /Type /MCR /Pg 4 0 R /MCID 0 >>] >>",
+        "<< /Type /StructElem /S /TD /P 11 0 R /Pg 3 0 R /A << /O /Table /ColSpan 1 >> /K [3] >>",
+    ]);
+    let pdf = merged(
+        &Merge::new()
+            .add_pages(table, "2".parse().expect("pages"))
+            .keep_tags(true),
+    );
+    assert_eq!(
+        structure(&pdf),
+        [
+            "Document",
+            "  Part (de)",
+            "    Table",
+            "      TR",
+            "        TD",
+            "        TD"
+        ]
+    );
+    assert_eq!(kids_of_type(&pdf, "TD"), [vec![0], vec![]]);
+    let document = Pdf::new(pdf.clone()).expect("a PDF hayro reads");
+    let spans: Vec<i64> = document
+        .objects()
+        .into_iter()
+        .filter_map(Object::into_dict)
+        .filter_map(|dict| dict.get::<Dict<'_>>(b"A")?.get::<i64>(b"ColSpan"))
+        .collect();
+    assert_eq!(spans, [1], "the empty cell keeps its attributes");
+}
+
+#[test]
+fn shortens_row_spans_past_the_rows_it_keeps() {
+    // A cell that spans three rows, the last of which is on the second page: taking the first
+    // page keeps two rows, and the cell spans those two.
+    let content = |mcids: &[usize]| {
+        let mut content = String::new();
+        for mcid in mcids {
+            let _ = write!(
+                content,
+                "/P <</MCID {mcid}>> BDC BT /F1 12 Tf 20 {} Td (Text) Tj ET EMC ",
+                20 + 15 * mcid
+            );
+        }
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    let table = handmade(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /Lang (de) >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << /Font << /F1 5 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /StructTreeRoot /K [9 0 R] >>",
+        &content(&[0, 1, 2]),
+        &content(&[0]),
+        "<< /Type /StructElem /S /Table /P 6 0 R /K [10 0 R] >>",
+        "<< /Type /StructElem /S /TBody /P 9 0 R /K [11 0 R 12 0 R 13 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 10 0 R /K [14 0 R 15 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 10 0 R /K [16 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 10 0 R /K [17 0 R] >>",
+        "<< /Type /StructElem /S /TD /P 11 0 R /Pg 3 0 R /A [<< /O /Table /RowSpan 3 /ColSpan 1 >>] /K [0] >>",
+        "<< /Type /StructElem /S /TD /P 11 0 R /Pg 3 0 R /K [1] >>",
+        "<< /Type /StructElem /S /TD /P 12 0 R /Pg 3 0 R /K [2] >>",
+        "<< /Type /StructElem /S /TD /P 13 0 R /Pg 4 0 R /K [0] >>",
+    ]);
+    let pdf = merged(
+        &Merge::new()
+            .add_pages(table.clone(), "1".parse().expect("pages"))
+            .keep_tags(true),
+    );
+    let row_spans = |pdf: &[u8]| -> Vec<i64> {
+        let document = Pdf::new(pdf.to_vec()).expect("a PDF hayro reads");
+        document
+            .objects()
+            .into_iter()
+            .filter_map(Object::into_dict)
+            .filter_map(|dict| {
+                dict.get::<Array<'_>>(b"A")?
+                    .iter::<Dict<'_>>()
+                    .next()?
+                    .get::<i64>(b"RowSpan")
+            })
+            .collect()
+    };
+    assert_eq!(
+        structure(&pdf).iter().filter(|line| line.trim() == "TR").count(),
+        2
+    );
+    assert_eq!(row_spans(&pdf), [2], "the row span is shortened");
+    // With every page, it stays.
+    let pdf = merged(&Merge::new().add(table).keep_tags(true));
+    assert_eq!(row_spans(&pdf), [3]);
+}
+
+#[test]
+fn keeps_what_tables_and_headings_need_of_pages_it_leaves_out() {
+    // A heading and a table on the first page whose first row has a cell that spans into the
+    // second row, which is on the second page with the third row. Taking the second page keeps
+    // the heading and the first row, empty, so that the levels of the headings go on in order
+    // and the rows keep their number of columns; the element without content stays as well.
+    let content = |mcids: &[usize]| {
+        let mut content = String::new();
+        for mcid in mcids {
+            let _ = write!(
+                content,
+                "/P <</MCID {mcid}>> BDC BT /F1 12 Tf 20 {} Td (Text) Tj ET EMC ",
+                20 + 15 * mcid
+            );
+        }
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    let pdf = handmade(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /Lang (de) >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] /Resources << /Font << /F1 5 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /StructTreeRoot /K [9 0 R 10 0 R 19 0 R] >>",
+        &content(&[0, 1, 2]),
+        &content(&[0, 1, 2]),
+        "<< /Type /StructElem /S /H1 /P 6 0 R /Pg 3 0 R /K [0] >>",
+        "<< /Type /StructElem /S /Table /P 6 0 R /K [11 0 R 12 0 R 13 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 10 0 R /K [14 0 R 15 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 10 0 R /K [16 0 R] >>",
+        "<< /Type /StructElem /S /TR /P 10 0 R /K [17 0 R 18 0 R] >>",
+        "<< /Type /StructElem /S /TD /P 11 0 R /Pg 3 0 R /A << /O /Table /RowSpan 2 >> /K [1] >>",
+        "<< /Type /StructElem /S /TD /P 11 0 R /Pg 3 0 R /K [2] >>",
+        "<< /Type /StructElem /S /TD /P 12 0 R /Pg 4 0 R /K [0] >>",
+        "<< /Type /StructElem /S /TD /P 13 0 R /Pg 4 0 R /K [1] >>",
+        "<< /Type /StructElem /S /TD /P 13 0 R /Pg 4 0 R /K [2] >>",
+        "<< /Type /StructElem /S /P /P 6 0 R /K [] >>",
+    ]);
+    let merged = merged(
+        &Merge::new()
+            .add_pages(pdf, "2".parse().expect("pages"))
+            .keep_tags(true),
+    );
+    assert_eq!(
+        structure(&merged),
+        [
+            "Document",
+            "  Part (de)",
+            "    H1",
+            "    Table",
+            "      TR",
+            "        TD",
+            "        TD",
+            "      TR",
+            "        TD",
+            "      TR",
+            "        TD",
+            "        TD",
+            "    P",
+        ]
+    );
+    assert_eq!(kids_of_type(&merged, "H1"), [Vec::<i64>::new()]);
+    assert_eq!(
+        kids_of_type(&merged, "TD"),
+        [vec![], vec![], vec![0], vec![1], vec![2]]
+    );
 }

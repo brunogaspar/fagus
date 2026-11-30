@@ -1319,7 +1319,10 @@ PDF](#tagged-pdf)). The structure tree of each PDF becomes a `Part` of the merge
 `Document` (the `Document` of a PDF Fagus rendered becomes the `Part`), with the language of the
 PDF, so that a letter in German and one in English are each read in their language. A part holds
 the elements of the pages the merge takes; an element whose content is all on pages it leaves out
-is left out. Where an `add()` takes a page again (`'1-3,2'`), the pages from there on get a part of
+is left out, but for what the rest needs: the headings stay, empty, so that their levels go on in
+order, and a table broken across pages keeps the rows of the pages taken, with empty cells where
+a row's content is on another page, and the rows before them that a cell spans from. Where an
+`add()` takes a page again (`'1-3,2'`), the pages from there on get a part of
 their own. With `keepLinks()` too, the link elements keep their link annotations; without it, they
 keep their text.
 
