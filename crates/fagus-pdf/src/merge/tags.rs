@@ -39,6 +39,8 @@ pub(super) struct Tree {
     /// The key in the parent tree of each link annotation that an element refers to, by its
     /// number.
     pub(super) annotations: HashMap<u32, usize>,
+    /// The MCIDs of each page of the merged PDF that an element has.
+    pub(super) marked: Vec<BTreeMap<i64, u32>>,
 }
 
 /// Copies the structure trees of `sources` for the pages `placed` (whose numbers in the merged
@@ -170,7 +172,33 @@ pub(super) fn copy(
         root,
         pages: keys,
         annotations: annotation_keys,
+        marked: writer.marked,
     })
+}
+
+/// The MCIDs of the marked content of the page `page` of `pdf`, in its content stream (inline
+/// or as a property list of its resources).
+pub(super) fn page_mcids(pdf: &Pdf, page: usize) -> Vec<i64> {
+    use hayro_syntax::content::ops::TypedInstruction;
+    let page = &pdf.pages()[page];
+    let mut mcids = Vec::new();
+    let mut operations = page.typed_operations();
+    while let Some(operation) = operations.next() {
+        let TypedInstruction::BeginMarkedContentWithProperties(operation) = operation else {
+            continue;
+        };
+        let properties = match operation.1 {
+            Object::Dict(dict) => Some(dict.clone()),
+            Object::Name(name) => page.resources().properties.get::<Dict<'_>>(name.as_ref()),
+            _ => None,
+        };
+        if let Some(mcid) =
+            properties.and_then(|properties| properties.get::<hayro_syntax::object::Number>(b"MCID"))
+        {
+            mcids.push(mcid.as_i64());
+        }
+    }
+    mcids
 }
 
 /// The structure tree root of a PDF, if it has one.

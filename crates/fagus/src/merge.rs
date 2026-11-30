@@ -182,7 +182,8 @@ impl Merge {
     /// time it took (`timings.pdf`). Fails with [`crate::PdfError::NothingToMerge`],
     /// [`crate::PdfError::Unreadable`], [`crate::PdfError::Encrypted`] or
     /// [`crate::PdfError::NoPage`], with [`crate::PdfError::Conformance`] when it keeps the tags
-    /// of PDF/UA-1 files without a title, or when the budget or the time runs out.
+    /// of PDF/UA-1 files without a title or whose tags it cannot keep whole, or when the budget or
+    /// the time runs out.
     pub fn write(&self) -> Result<Output, Error> {
         let start = Instant::now();
         let limits = self.limits.unwrap_or_default();

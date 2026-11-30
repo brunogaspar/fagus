@@ -102,6 +102,9 @@ pub(super) fn keep(
     } else {
         None
     };
+    if accessible {
+        check_accessible(tree.as_ref(), sources, placed, &links)?;
+    }
 
     for (index, (place, links)) in placed.iter().zip(&links).enumerate() {
         let key = tree.as_ref().and_then(|tree| tree.pages[index]);
@@ -164,6 +167,54 @@ pub(super) fn keep(
         return xmp::extend(pdf, &extension).ok_or_else(failed);
     }
     Ok(pdf)
+}
+
+/// Checks that the merged PDF of PDF/UA-1 files with the structure tree `tree` is PDF/UA-1
+/// itself: that it has a structure tree, that an element has each marked content of its pages,
+/// and that one has each link it keeps. Where a structure tree could not be kept whole (marked
+/// content in form `XObject`s, elements too deep, without a type or that refer to themselves),
+/// the merge fails rather than declare PDF/UA-1 for a PDF that is not.
+fn check_accessible(
+    tree: Option<&tags::Tree>,
+    sources: &[&Pdf],
+    placed: &[Placed],
+    links: &[Vec<Link>],
+) -> Result<(), PdfError> {
+    let fail = |problem: String| PdfError::Conformance {
+        standard: "PDF/UA-1".to_owned(),
+        problems: problem,
+    };
+    let Some(tree) = tree else {
+        return Err(fail(
+            "the PDF/UA-1 files have no tags on the pages the merge takes".to_owned(),
+        ));
+    };
+    let mut mcids: HashMap<(usize, usize), Vec<i64>> = HashMap::new();
+    for (index, place) in placed.iter().enumerate() {
+        fagus_dom::budget::check_time_now();
+        let page_mcids = mcids
+            .entry((place.source, place.page))
+            .or_insert_with(|| tags::page_mcids(sources[place.source], place.page));
+        if page_mcids
+            .iter()
+            .any(|mcid| !tree.marked[index].contains_key(mcid))
+        {
+            return Err(fail(format!(
+                "the tags of page {} of the merged PDF could not all be kept",
+                index + 1
+            )));
+        }
+        if links[index]
+            .iter()
+            .any(|link| !tree.annotations.contains_key(&link.number))
+        {
+            return Err(fail(format!(
+                "a link on page {} of the merged PDF has no tag",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A link annotation to add: its number in the merged PDF, its object in its PDF, and its

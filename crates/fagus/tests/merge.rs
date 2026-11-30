@@ -1454,3 +1454,49 @@ fn makes_ids_unique_and_values_small_in_linear_time() {
         2 * count
     );
 }
+
+#[test]
+fn declares_pdf_ua_only_where_the_tags_are_kept_whole() {
+    let error = |merge: Merge| match merge.write() {
+        Err(Error::Pdf(error)) => error.to_string(),
+        Err(error) => panic!("another error: {error}"),
+        Ok(_) => panic!("merged"),
+    };
+    let ua = |kids: &str, annots: &str, extra: &[&str], tree: bool| {
+        Merge::new()
+            .add(one_page_tagged(kids, "", annots, &[0, 1], extra, true, tree))
+            .keep_links(true)
+            .keep_tags(true)
+            .title("Sammeldruck")
+    };
+    let paragraph = "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [0 1] >>";
+    let link = "<< /Type /Annot /Subtype /Link /Rect [20 20 100 40] /Contents (Beispiel) \
+                /A << /S /URI /URI (https://example.com/) >> >>";
+    // Whole: PDF/UA-1.
+    let pdf = merged(&ua("8 0 R", "", &[paragraph], true));
+    assert!(declares_pdf_ua(&pdf));
+    // Marked content whose element has no type, a link without a tag, no structure tree.
+    assert_eq!(
+        error(ua(
+            "8 0 R",
+            "",
+            &[
+                "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K [0 9 0 R] >>",
+                "<< /Type /StructElem /S / /Pg 3 0 R /K [1] >>"
+            ],
+            true
+        )),
+        "the document does not meet PDF/UA-1: the tags of page 1 of the merged PDF could not all be kept"
+    );
+    assert_eq!(
+        error(ua("8 0 R", "9 0 R", &[paragraph, link], true)),
+        "the document does not meet PDF/UA-1: a link on page 1 of the merged PDF has no tag"
+    );
+    assert_eq!(
+        error(ua("8 0 R", "", &[paragraph], false)),
+        "the document does not meet PDF/UA-1: the PDF/UA-1 files have no tags on the pages the merge takes"
+    );
+    // Without the links, the link without a tag does not matter.
+    let pdf = merged(&ua("8 0 R", "9 0 R", &[paragraph, link], true).keep_links(false));
+    assert!(declares_pdf_ua(&pdf));
+}

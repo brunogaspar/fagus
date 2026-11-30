@@ -377,8 +377,8 @@ writes them back. A PDF added more than once as the same `Arc` is read once. `wr
 `PdfError::Encrypted { input }` or `PdfError::NoPage { input, page, pages }`, where `input` is
 the index of the PDF among those added, from 0; invalid pages fail to parse with
 `PdfError::PageRanges { text, reason }`. `keep_tags(true)` of PDF/UA-1 files fails with
-`PdfError::Conformance` without a `title`, and without a `language` where the files have
-different ones. What the merged PDF keeps and what it leaves out is described in
+`PdfError::Conformance` without a `title`, without a `language` where the files have different
+ones, and where it cannot keep their tags whole. What the merged PDF keeps and what it leaves out is described in
 [pdf.md](pdf.md#merge-pdfs), the links and tags it keeps in
 [pdf.md](pdf.md#keep-the-links-and-the-tags).
 

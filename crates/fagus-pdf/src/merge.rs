@@ -210,8 +210,8 @@ pub struct Merged {
 /// `options` asks for. The PDF is PDF 1.7, or PDF 2.0 if an input is.
 ///
 /// With [`MergeOptions::keep_tags`] and only PDF/UA-1 files, the merged PDF is PDF/UA-1 as well,
-/// which needs a title, and a language unless the files share one: without them, the merge
-/// fails with [`PdfError::Conformance`].
+/// which needs a title, and a language unless the files share one: without them, and where the
+/// tags of a page cannot be kept whole, the merge fails with [`PdfError::Conformance`].
 pub fn merge(inputs: &[MergeInput], metadata: &Metadata, options: MergeOptions) -> Result<Merged, PdfError> {
     if inputs.is_empty() {
         return Err(PdfError::NothingToMerge);

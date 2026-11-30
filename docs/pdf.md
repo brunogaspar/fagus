@@ -1326,6 +1326,10 @@ keep their text.
 If every PDF is PDF/UA-1 ([Make an accessible PDF](#make-an-accessible-pdf-pdfua-1)), the merged
 PDF of `keepTags()` is PDF/UA-1 as well and says so. PDF/UA-1 then needs a `title()`, and a
 `language()` unless the PDFs share one; without them, the merge throws a `RenderException`.
+It also throws one where the tags of a page it takes cannot be kept whole, rather than declare
+PDF/UA-1 for a PDF that is not: marked content without an element that keeps it (in a form
+XObject, under an element without a type, deeper than 256 levels), a kept link without a tag,
+or PDF/UA-1 files without a structure tree. PDFs Fagus rendered as PDF/UA-1 never have those.
 Keep the links too, so that links stay links:
 
 | PDFs | `keepTags()` gives |
@@ -1383,6 +1387,7 @@ and says why:
 | `the PDF at index 0 is encrypted; only PDFs without encryption can be merged` | The PDF is encrypted |
 | `the PDF at index 2 has 3 pages, not page 5` | `pages` names a page the PDF does not have |
 | `the document does not meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a title` | `keepTags()` of PDF/UA-1 files without `title()`; with `… needs a language, as the files do not share one`, without `language()` |
+| `the document does not meet PDF/UA-1: the tags of page 3 of the merged PDF could not all be kept` | `keepTags()` of PDF/UA-1 files whose tags cannot be kept whole; also `… a link on page 3 of the merged PDF has no tag` and `… the PDF/UA-1 files have no tags on the pages the merge takes` |
 
 A merge without PDFs, and `pages` that are no page numbers, throw an `InvalidArgumentException`
 before anything is sent. The [memory budget and time limit](php.md#limits) of the engine apply:
