@@ -1291,6 +1291,54 @@ merged. The result is a `Pdf`, as from `render()`, with `bytes()`, `pages()`, `s
 `PendingMerge` with responses and storage ([laravel.md](laravel.md#merge-pdfs)); on the command
 line, `fagus merge` merges files ([cli.md](cli.md#merge-pdf-files)).
 
+### Keep the links and the tags
+
+A merge leaves out the links and the tags of the PDFs unless it is asked to keep them (since
+1.3.0):
+
+```php
+Fagus::merge([$letter, $report, $terms])
+    ->keepLinks()   // the links of the pages
+    ->keepTags()    // the tags: the merged PDF of PDF/UA-1 files is PDF/UA-1
+    ->title('Letters 2026-11')
+    ->save('letters.pdf');
+```
+
+`keepLinks()` keeps the link annotations of the pages, where they were on the page, with their
+alternative text (`/Contents`):
+
+- Links to web addresses (`<a href="https://…">`, `mailto:` and other URIs) stay as they are.
+- Links within a PDF (`<a href="#section">`, and named destinations of other programs) lead to the
+  page of the merged PDF that the target became. Where a merge takes a page more than once, or
+  adds a PDF more than once, a link leads to the first page that is its target from the same
+  `add()`. A link whose target page the merge leaves out is left out.
+- Links to other files, and those that run scripts or other actions, are left out.
+
+`keepTags()` keeps the tags, the logical structure that screen readers read ([Tagged
+PDF](#tagged-pdf)). The structure tree of each PDF becomes a `Part` of the merged PDF's
+`Document` (the `Document` of a PDF Fagus rendered becomes the `Part`), with the language of the
+PDF, so that a letter in German and one in English are each read in their language. A part holds
+the elements of the pages the merge takes; an element whose content is all on pages it leaves out
+is left out. Where an `add()` takes a page again (`'1-3,2'`), the pages from there on get a part of
+their own. With `keepLinks()` too, the link elements keep their link annotations; without it, they
+keep their text.
+
+If every PDF is PDF/UA-1 ([Make an accessible PDF](#make-an-accessible-pdf-pdfua-1)), the merged
+PDF of `keepTags()` is PDF/UA-1 as well and says so. PDF/UA-1 then needs a `title()`, and a
+`language()` unless the PDFs share one; without them, the merge throws a `RenderException`.
+Keep the links too, so that links stay links:
+
+| PDFs | `keepTags()` gives |
+|---|---|
+| All PDF/UA-1 | A tagged PDF/UA-1 file, checked with veraPDF |
+| Tagged, not all PDF/UA-1 | A tagged PDF, not declared PDF/UA |
+| Some without tags | The tags of the others; the pages without tags stay without |
+
+The tags of PDFs of other programs are kept as well, with their role maps (a type two PDFs map
+differently becomes, in the later one, what it stands for there), attributes and IDs (made
+unique where a PDF is added twice). Marked content in form XObjects, which some programs use, is
+not kept; Fagus does not write any.
+
 ### What a merged PDF keeps and what it leaves out
 
 Each page is taken over as it is: its content, with the text still text that can be searched and
@@ -1300,13 +1348,15 @@ crop box and its rotation (`/Rotate`). The merged PDF is PDF 1.7, or PDF 2.0 if 
 
 Left out is everything that is not the drawn content of a page:
 
-- **Links, form fields, comments and other annotations.** The areas of links no longer link, and a
-  filled-in form field no longer shows its value, which viewers draw from the field.
+- **Links**, unless `keepLinks()` keeps them. The areas of links no longer link.
+- **Form fields, comments and other annotations.** A filled-in form field no longer shows its
+  value, which viewers draw from the field.
 - **Signatures.** The merged PDF is not signed, and a visible signature no longer shows: it is an
   annotation too. Sign the merged PDF again if it must be signed.
-- **Tags.** The merged PDF is not tagged, and so not PDF/UA, even if every PDF was.
-- **PDF/A.** The merged PDF is neither PDF/A nor PDF/UA. Merging is for printing and sending a
-  batch, not for archiving: archive the PDFs themselves.
+- **Tags**, unless `keepTags()` keeps them. Without it, the merged PDF is not tagged, and so not
+  PDF/UA, even if every PDF was.
+- **PDF/A.** The merged PDF is not PDF/A, and PDF/UA only with `keepTags()`. Merging is for
+  printing and sending a batch, not for archiving: archive the PDFs themselves.
 - **Attachments**, also the invoice XML of a ZUGFeRD or Factur-X invoice. The merged PDF is no
   electronic invoice; send each invoice PDF on its own where the XML matters.
 - **The outline (bookmarks), named destinations and page labels.**
@@ -1331,6 +1381,7 @@ and says why:
 | ``the PDF at index 1 cannot be read: it is not a PDF file (it has no `%PDF-` header)`` | The data is no PDF; with another reason, the PDF is damaged beyond repair, has no pages, or a page refers to objects that do not exist |
 | `the PDF at index 0 is encrypted; only PDFs without encryption can be merged` | The PDF is encrypted |
 | `the PDF at index 2 has 3 pages, not page 5` | `pages` names a page the PDF does not have |
+| `the document does not meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a title` | `keepTags()` of PDF/UA-1 files without `title()`; with `… needs a language, as the files do not share one`, without `language()` |
 
 A merge without PDFs, and `pages` that are no page numbers, throw an `InvalidArgumentException`
 before anything is sent. The [memory budget and time limit](php.md#limits) of the engine apply:

@@ -502,8 +502,8 @@ come from the document:
 
 `Fagus\Merge` puts the pages of finished PDFs one after another into a new PDF, in the worker, as
 documents render. Like `Document`, it is immutable: every method returns a changed copy. What the
-merged PDF keeps of the pages and what it leaves out (links, form fields, signatures, tags,
-attachments, PDF/A) is described in [pdf.md](pdf.md#merge-pdfs).
+merged PDF keeps of the pages and what it leaves out (form fields, signatures, attachments,
+PDF/A, and links and tags unless it keeps them) is described in [pdf.md](pdf.md#merge-pdfs).
 
 ```php
 use Fagus\Fagus;
@@ -523,6 +523,8 @@ $batch = Fagus::merge($invoices)            // rendered Pdfs or PDF bytes, every
 | `author(string ...$authors): Merge` | The authors of the merged PDF. |
 | `language(?string $language): Merge` | The language of the merged PDF, such as `'de-DE'`. |
 | `created(DateTimeInterface $date): Merge` | The creation date of the merged PDF. Without one it has none, and the same PDFs give the same bytes. |
+| `keepLinks(bool $keep = true): Merge` | Keeps the links of the pages: to web addresses, and to pages of the same PDF that the merge takes ([pdf.md](pdf.md#keep-the-links-and-the-tags)). Since 1.3.0. |
+| `keepTags(bool $keep = true): Merge` | Keeps the tags of the PDFs; the merged PDF of PDF/UA-1 files is PDF/UA-1 then, and needs `title()`, and `language()` unless the files share one ([pdf.md](pdf.md#keep-the-links-and-the-tags)). Since 1.3.0. |
 | `count(): int` | How many PDFs are added. |
 | `render(?Engine $engine = null): Pdf` | Merges the PDFs with `$engine` or `Fagus::engine()`. |
 | `save(string $path, ?Engine $engine = null): Pdf` | Merges and writes the PDF to `$path`. |
@@ -541,7 +543,10 @@ to a document.
 
 Merging needs a binary of 1.2.0 or later. With an older one, `render()` throws an
 `EngineException` before it sends anything: "The fagus binary `…` (version 1.1.1) cannot merge
-PDFs, which needs version 1.2.0 or later." The worker goes on rendering documents.
+PDFs, which needs version 1.2.0 or later." The worker goes on rendering documents. `keepLinks()`
+and `keepTags()` need a binary of 1.3.0 or later, which an older one would ignore: with one,
+`render()` throws an `EngineException` before it sends anything ("The fagus binary `…` (version
+1.2.1) cannot keep the links and tags of merged PDFs, which needs version 1.3.0 or later.").
 
 ## `Pdf`
 
@@ -737,7 +742,8 @@ Renders a document. `$document->render($engine)` calls this.
 ### `merge(Merge $merge): Pdf`
 
 Merges PDFs ([`Merge`](#merge)). `$merge->render($engine)` calls this. Throws an
-`EngineException` for a binary older than 1.2.0, which cannot merge.
+`EngineException` for a binary older than 1.2.0, which cannot merge, and for one older than 1.3.0
+when the merge keeps links or tags.
 
 ### `addFont(string $data): int`
 

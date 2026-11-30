@@ -361,6 +361,8 @@ than `id` and `inputs` may be left out:
   "authors": ["Accounting"],
   "language": "de-DE",
   "created": "2026-11-02T12:00:00Z",
+  "keepLinks": true,
+  "keepTags": true,
   "memoryBudget": 1073741824,
   "timeLimit": 54000,
   "blobs": [48213, 20431]
@@ -374,6 +376,13 @@ than `id` and `inputs` may be left out:
 - `title`, `authors`, `language`: the metadata of the merged PDF; nothing is taken from the PDFs.
 - `created`: the creation date, as for `R`. Unlike for `R`, a merged PDF without it has none, and
   the same PDFs give the same bytes.
+- `keepLinks`, `keepTags`: whether the merged PDF keeps the links of the pages and the tags of the
+  PDFs (`false` if left out or `null`; see [pdf.md](pdf.md#keep-the-links-and-the-tags)). With
+  `keepTags` and only PDF/UA-1 files, the merged PDF is PDF/UA-1, and a missing `title`, or a
+  missing `language` where the PDFs have different ones, is answered with `E` (`the document does
+  not meet PDF/UA-1: …`). Added in 1.3.0: an older worker ignores both and merges without the
+  links and tags, which the answer does not show; the caller has to look at the `version` of `H`
+  before it sends them.
 - `memoryBudget`, `timeLimit`: as for `R`; the PDFs, and the content of their pages decoded,
   count against the budget.
 
@@ -390,7 +399,8 @@ with `E` as well.
 with an `E` without `id`, and goes on with the next request. A caller should therefore look at
 the `version` of `H` before it sends `M`, and take an `E` without `id` as the answer of a worker
 that cannot merge. The PHP package refuses to merge with a binary older than 1.2.0 with an
-`EngineException`, before it sends anything.
+`EngineException`, before it sends anything, and to keep links or tags with a binary older than
+1.3.0.
 
 ### Fonts
 
@@ -445,3 +455,4 @@ binary older than that ignores the fields and answers the messages with an `E` w
 | `imageQuality` | `R` | 1.2.0 |
 | `view` | `R` | 1.2.0 |
 | the message `M` (merge), answered with `P` or `E` | `M` | 1.2.0 |
+| `keepLinks`, `keepTags` | `M` | 1.3.0 |

@@ -159,6 +159,16 @@ The fagus binary `/usr/local/bin/fagus` (version 1.1.1) cannot merge PDFs, which
 Nothing is sent to it, and it goes on rendering documents. Use the binary of the package's
 release.
 
+### A binary that cannot keep links or tags
+
+```text
+The fagus binary `/usr/local/bin/fagus` (version 1.2.1) cannot keep the links and tags of merged PDFs, which needs version 1.3.0 or later. Install the binary of the package's release with `vendor/bin/fagus-install` (in Laravel: `php artisan fagus:install`), or point FAGUS_BINARY at the binary of version 1.3.0.
+```
+
+`keepLinks()` or `keepTags()` of `Fagus::merge()` with a binary that merges but would leave the
+links and tags out ([pdf.md](pdf.md#keep-the-links-and-the-tags)). Nothing is sent to it. Use the
+binary of the package's release.
+
 ## Rendering
 
 ### The worker did not answer in time
@@ -310,8 +320,10 @@ the PDF at index 1 is encrypted; only PDFs without encryption can be merged
 A `RenderException` from `Fagus::merge()`: the PDF at that index among those added (from 0) is
 encrypted, is no PDF or damaged beyond repair (``the PDF at index 0 cannot be read: …``), or
 lacks a page that `pages` names (`the PDF at index 2 has 3 pages, not page 5`). See
-[pdf.md](pdf.md#when-a-pdf-cannot-be-merged). Pages that are no page numbers throw an
-`InvalidArgumentException` when they are added:
+[pdf.md](pdf.md#when-a-pdf-cannot-be-merged). With `keepTags()`, PDF/UA-1 files need a `title()`
+for the merged PDF, and a `language()` where they have different ones (`the document does not
+meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a title`). Pages that
+are no page numbers throw an `InvalidArgumentException` when they are added:
 
 ```text
 Invalid pages `3-1`: a range ends before it begins.

@@ -229,7 +229,9 @@ return $merge;   // shown in the browser; ->download() as a download
 ```
 
 `PendingMerge` has the methods of [`Merge`](php.md#merge) (`add()`, `addFile()`, `title()`,
-`author()`, `language()`, `created()`), each returning a changed copy, and:
+`author()`, `language()`, `created()`, and since 1.3.0 `keepLinks()` and `keepTags()`, which keep
+the links and the tags of the PDFs, see [pdf.md](pdf.md#keep-the-links-and-the-tags)), each
+returning a changed copy, and:
 
 | Method | Does |
 |---|---|

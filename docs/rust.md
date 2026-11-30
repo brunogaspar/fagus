@@ -365,6 +365,8 @@ let output = Merge::new()
 | `add_pages(impl Into<Arc<Vec<u8>>>, PageRanges)` | Some pages of a PDF, in the order given |
 | `title(…)`, `author(…)` (repeatable), `language(…)` | The metadata of the merged PDF; nothing is taken from the PDFs |
 | `created(Date)` | The creation date; without it the merged PDF has none, and the same PDFs give the same bytes |
+| `keep_links(bool)` | Keeps the links of the pages: to web addresses, and to pages of the same PDF that the merge takes (default `false`; since 1.3.0) |
+| `keep_tags(bool)` | Keeps the tags of the PDFs; the merged PDF of PDF/UA-1 files is PDF/UA-1 then (default `false`; since 1.3.0) |
 | `limits(Limits)` | The memory budget and time limit of the merge (default `Limits::new()`); the PDFs and the content of their pages decoded count against the budget |
 | `write()` | Merges, and returns an `Output` with `pdf`, `pages` and `timings.pdf` |
 
@@ -374,8 +376,11 @@ writes them back. A PDF added more than once as the same `Arc` is read once. `wr
 `Error::Pdf` holding `PdfError::NothingToMerge`, `PdfError::Unreadable { input, reason }`,
 `PdfError::Encrypted { input }` or `PdfError::NoPage { input, page, pages }`, where `input` is
 the index of the PDF among those added, from 0; invalid pages fail to parse with
-`PdfError::PageRanges { text, reason }`. What the merged PDF keeps and what it leaves out is
-described in [pdf.md](pdf.md#merge-pdfs).
+`PdfError::PageRanges { text, reason }`. `keep_tags(true)` of PDF/UA-1 files fails with
+`PdfError::Conformance` without a `title`, and without a `language` where the files have
+different ones. What the merged PDF keeps and what it leaves out is described in
+[pdf.md](pdf.md#merge-pdfs), the links and tags it keeps in
+[pdf.md](pdf.md#keep-the-links-and-the-tags).
 
 ## Threads
 
