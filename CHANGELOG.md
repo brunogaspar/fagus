@@ -5,6 +5,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-30
+
 ### Added
 
 - A merge keeps the links of the pages and the tags of the PDFs on request ([#17](https://github.com/nforst/fagus/issues/17)): `keepLinks()` and `keepTags()` in PHP and Laravel, `--keep-links` and `--keep-tags` for `fagus merge`, `Merge::keep_links(true)` and `Merge::keep_tags(true)` in Rust, and `keepLinks` and `keepTags` in the worker message `M`. The links keep their place on the page and their alternative text; links to web addresses stay as they are, and links within a PDF lead to the page of the merged PDF that their target became, or are left out where the merge leaves the target out. The structure tree of each PDF, with what is on the pages the merge takes, becomes a `Part` of the merged PDF's, in the language of the PDF, with the parent tree that leads from the content and the links to their elements. Where a merge takes only some pages of a PDF, the headings and the table rows the rest needs stay, empty, so that the headings go on in order and the rows keep their columns. The merged PDF of PDF/UA-1 files whose tags it keeps is PDF/UA-1 itself, which veraPDF confirms; it then needs a title, and a language unless the files share one, and fails where the tags of a page it takes cannot be kept whole. Without the options, the merged PDF is the same as before. An older worker ignores the fields and merges without the links and tags, so the PHP package refuses them with a binary older than 1.3.0 ([pdf.md](docs/pdf.md#keep-the-links-and-the-tags)).
@@ -228,7 +230,8 @@ The first release: a native engine that turns HTML and CSS into PDF the way Chro
 - No network access and no scripts: resources come only from `data:` URLs, the caller and files inside the document's root directory.
 - Limits on nesting, grids, frames, images and the size of substituted values, so that hostile documents render in bounded time and memory, and a panic becomes an error instead of ending the caller. The engine has no `unsafe` code of its own.
 
-[Unreleased]: https://github.com/nforst/fagus/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/nforst/fagus/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/nforst/fagus/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/nforst/fagus/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/nforst/fagus/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/nforst/fagus/compare/v1.1.0...v1.1.1
