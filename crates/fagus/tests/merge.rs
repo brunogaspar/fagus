@@ -3,6 +3,7 @@
 //! with qpdf and pdftotext where they are installed). What a merge takes over of a page and what
 //! it leaves out, and the errors of PDFs it cannot merge.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -682,4 +683,593 @@ fn ends_a_merge_whose_budget_runs_out() {
         matches!(result, Err(Error::MemoryBudget { budget: 1024, .. })),
         "{result:?}"
     );
+}
+
+/// A PDF another program could have written, with links: on its first page (turned) to a web
+/// address, to the second page by a named destination of the name tree, to the third by a named
+/// destination of the catalog's `/Dests` through a `GoTo` action, a script and a comment; on the
+/// second page back to the first.
+fn linked() -> Vec<u8> {
+    handmade(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [(zwei) [4 0 R /Fit]] >> >> \
+         /Dests << /drei 10 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] \
+         /Resources << /Font << /F1 13 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 14 0 R /Rotate 90 /CropBox [10 20 190 280] \
+         /Annots [6 0 R 7 0 R 8 0 R 9 0 R 11 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 15 0 R /Annots [12 0 R] /Tabs /S >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 16 0 R >>",
+        "<< /Type /Annot /Subtype /Link /Rect [20 20 100 40] /Border [0 0 1] /C [1 0 0] \
+         /Contents (Beispiel) /A << /S /URI /URI (https://example.com/\\(1\\)) >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [20 50 100 70] /Dest (zwei) >>",
+        "<< /Type /Annot /Subtype /Link /Rect [20 80 100 100.5] /A << /S /GoTo /D /drei >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [20 110 100 130] /A << /S /JavaScript /JS (app.alert\\(1\\)) >> >>",
+        "[5 0 R /XYZ 10 20 null]",
+        "<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /Contents (Notiz) >>",
+        "<< /Type /Annot /Subtype /Link /Rect [30 30 60 60] /Dest [3 0 R /FitH 100] >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &text_stream("Erste Seite"),
+        &text_stream("Zweite Seite"),
+        &text_stream("Dritte Seite"),
+    ])
+}
+
+/// The link annotations of each page of `pdf`: their rectangle and where they lead, to a URI
+/// (`uri:…`) or a page (`page N /View …`, from 1).
+fn links(pdf: &[u8]) -> Vec<Vec<(Vec<f32>, String)>> {
+    let pdf = Pdf::new(pdf.to_vec()).expect("a PDF hayro reads");
+    let numbers: Vec<_> = pdf
+        .pages()
+        .iter()
+        .map(|page| page.raw().obj_id().expect("a page object"))
+        .collect();
+    let page_of = |item: Option<MaybeRef<Object<'_>>>| -> String {
+        match item {
+            Some(MaybeRef::Ref(reference)) => {
+                let id: hayro_syntax::object::ObjectIdentifier = reference.into();
+                match numbers.iter().position(|number| *number == id) {
+                    Some(index) => format!("page {}", index + 1),
+                    None => "another object".to_owned(),
+                }
+            }
+            _ => "no page".to_owned(),
+        }
+    };
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") else {
+                return Vec::new();
+            };
+            annots
+                .iter::<Dict<'_>>()
+                .map(|annot| {
+                    assert_eq!(annot.get::<Name<'_>>(b"Subtype").as_deref(), Some(&b"Link"[..]));
+                    // Fagus does not name the page of an annotation; the merge does.
+                    if let Some(own) = annot.get_ref(b"P") {
+                        assert_eq!(Some(own.into()), page.raw().obj_id(), "the annotation's page");
+                    }
+                    let rect: Vec<f32> = annot.get::<Vec<f32>>(b"Rect").expect("a rectangle");
+                    let target = if let Some(action) = annot.get::<Dict<'_>>(b"A") {
+                        let uri = action
+                            .get::<hayro_syntax::object::String<'_>>(b"URI")
+                            .expect("a URI");
+                        format!("uri:{}", String::from_utf8_lossy(uri.as_bytes()))
+                    } else {
+                        let dest = annot.get::<Array<'_>>(b"Dest").expect("a destination");
+                        let mut items = dest.raw_iter();
+                        let mut target = page_of(items.next());
+                        for item in items {
+                            match item {
+                                MaybeRef::NotRef(Object::Name(name)) => {
+                                    let _ = write!(target, " /{}", name.as_str());
+                                }
+                                MaybeRef::NotRef(Object::Number(number)) => {
+                                    let _ = write!(target, " {}", number.as_f64());
+                                }
+                                MaybeRef::NotRef(Object::Null(_)) => target.push_str(" null"),
+                                _ => target.push_str(" ?"),
+                            }
+                        }
+                        target
+                    };
+                    (rect, target)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn keeps_links_to_web_addresses_and_to_pages_it_takes() {
+    let pdf = merged(&Merge::new().add(linked()).keep_links(true));
+    let uri = (
+        vec![20.0, 20.0, 100.0, 40.0],
+        "uri:https://example.com/(1)".to_owned(),
+    );
+    let second = (vec![20.0, 50.0, 100.0, 70.0], "page 2 /Fit".to_owned());
+    let third = (
+        vec![20.0, 80.0, 100.0, 100.5],
+        "page 3 /XYZ 10 20 null".to_owned(),
+    );
+    let back = |page: usize| (vec![30.0, 30.0, 60.0, 60.0], format!("page {page} /FitH 100"));
+    // The script and the comment are left out; the rectangles stay, on a turned and cropped page
+    // too, since the pages keep their boxes and rotation.
+    assert_eq!(
+        links(&pdf),
+        [
+            vec![uri.clone(), second.clone(), third.clone()],
+            vec![back(1)],
+            vec![]
+        ]
+    );
+    assert_eq!(boxes(&pdf), boxes(&linked()));
+    let document = Pdf::new(pdf.clone()).expect("a PDF hayro reads");
+    let annot = document.pages()[0]
+        .raw()
+        .get::<Array<'_>>(b"Annots")
+        .and_then(|annots| annots.iter::<Dict<'_>>().next())
+        .expect("the first link");
+    assert_eq!(annot.get::<Vec<f32>>(b"Border"), Some(vec![0.0, 0.0, 1.0]));
+    assert_eq!(annot.get::<Vec<f32>>(b"C"), Some(vec![1.0, 0.0, 0.0]));
+    assert_eq!(
+        annot
+            .get::<hayro_syntax::object::String<'_>>(b"Contents")
+            .map(|contents| contents.as_bytes().to_vec()),
+        Some(b"Beispiel".to_vec())
+    );
+    assert_eq!(
+        document.pages()[1].raw().get::<Name<'_>>(b"Tabs").as_deref(),
+        Some(&b"S"[..])
+    );
+
+    // A link to a page the merge leaves out is left out; the others lead to where the page is
+    // now: the first time the merged PDF has it from the same input.
+    let pdf = merged(
+        &Merge::new()
+            .add_pages(linked(), "2,1".parse().expect("pages"))
+            .add_pages(linked(), "3,1-2,1".parse().expect("pages"))
+            .keep_links(true),
+    );
+    assert_eq!(
+        links(&pdf),
+        [
+            vec![back(2)],
+            vec![uri.clone(), (second.0.clone(), "page 1 /Fit".to_owned())],
+            vec![],
+            vec![
+                uri.clone(),
+                (second.0.clone(), "page 5 /Fit".to_owned()),
+                (third.0.clone(), "page 3 /XYZ 10 20 null".to_owned())
+            ],
+            vec![back(4)],
+            vec![
+                uri,
+                (second.0, "page 5 /Fit".to_owned()),
+                (third.0, "page 3 /XYZ 10 20 null".to_owned())
+            ],
+        ]
+    );
+
+    // Not asked to, and without tags to keep, the merge keeps neither.
+    assert!(!annotated(&merged(&Merge::new().add(linked()))));
+    let pdf = merged(&Merge::new().add(linked()).keep_tags(true));
+    assert!(!annotated(&pdf));
+    assert!(!catalog_keys(&pdf).iter().any(|key| key == "StructTreeRoot"));
+}
+
+/// The object an item of an array or dictionary of `pdf` is or refers to.
+fn resolve_in<'a>(pdf: &'a Pdf, item: &MaybeRef<Object<'a>>) -> Option<Object<'a>> {
+    match item {
+        MaybeRef::Ref(reference) => pdf.xref().get::<Object<'_>>((*reference).into()),
+        MaybeRef::NotRef(object) => Some(object.clone()),
+    }
+}
+
+/// The kids of a structure element.
+fn kids_of<'a>(element: &Dict<'a>) -> Vec<Object<'a>> {
+    match element.get::<Object<'_>>(b"K") {
+        Some(Object::Array(array)) => array.iter::<Object<'_>>().collect(),
+        Some(object) => vec![object],
+        None => Vec::new(),
+    }
+}
+
+/// Checks the structure tree of `pdf`: every element's `/P` is its parent, and the parent tree
+/// leads from each marked content of the pages and from each link to the element that has it.
+/// The types of the elements depth first, indented by their depth, with their language.
+fn structure(pdf: &[u8]) -> Vec<String> {
+    fn walk(
+        pdf: &Pdf,
+        element: &Dict<'_>,
+        parent: Option<hayro_syntax::object::ObjectIdentifier>,
+        depth: usize,
+        out: &mut Vec<String>,
+    ) {
+        let own = element.obj_id();
+        if let Some(parent) = parent {
+            assert_eq!(element.get_ref(b"P").map(Into::into), Some(parent), "the parent");
+        }
+        let role = element.get::<Name<'_>>(b"S").expect("a type");
+        let mut line = format!("{}{}", "  ".repeat(depth), role.as_str());
+        if let Some(language) = element.get::<hayro_syntax::object::String<'_>>(b"Lang") {
+            let _ = write!(line, " ({})", String::from_utf8_lossy(language.as_bytes()));
+        }
+        out.push(line);
+        let kids: Vec<MaybeRef<Object<'_>>> = match element.get_raw::<Object<'_>>(b"K") {
+            Some(MaybeRef::NotRef(Object::Array(array))) => array.raw_iter().collect(),
+            Some(item) => vec![item],
+            None => Vec::new(),
+        };
+        for kid in kids {
+            if let MaybeRef::Ref(reference) = kid
+                && let Some(kid) = pdf.xref().get::<Dict<'_>>(reference.into())
+                && kid.contains_key(b"S")
+            {
+                walk(pdf, &kid, own, depth + 1, out);
+            }
+        }
+    }
+    let document = Pdf::new(pdf.to_vec()).expect("a PDF hayro reads");
+    let catalog: Dict<'_> = document.xref().get(document.xref().root_id()).expect("a catalog");
+    let root = catalog
+        .get::<Dict<'_>>(b"StructTreeRoot")
+        .expect("a structure tree");
+    let mut out = Vec::new();
+    for kid in root.get::<Array<'_>>(b"K").map_or_else(
+        || root.get::<Dict<'_>>(b"K").into_iter().collect::<Vec<_>>(),
+        |kids| kids.iter::<Dict<'_>>().collect(),
+    ) {
+        walk(&document, &kid, None, 0, &mut out);
+    }
+
+    // The parent tree, flat as Fagus writes it.
+    let nums = root
+        .get::<Dict<'_>>(b"ParentTree")
+        .and_then(|tree| tree.get::<Array<'_>>(b"Nums"))
+        .expect("a parent tree");
+    let mut items = nums.raw_iter();
+    let mut parents = std::collections::HashMap::new();
+    while let (Some(MaybeRef::NotRef(Object::Number(key))), Some(value)) = (items.next(), items.next()) {
+        parents.insert(key.as_i64(), value);
+    }
+    for (index, page) in document.pages().iter().enumerate() {
+        let content = page.page_stream().unwrap_or_default();
+        let text = String::from_utf8_lossy(content);
+        let mcids: Vec<i64> = text
+            .match_indices("/MCID ")
+            .map(|(at, _)| {
+                text[at + 6..]
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .expect("an MCID")
+            })
+            .collect();
+        let page_id = page.raw().obj_id();
+        if !mcids.is_empty() {
+            let key = page
+                .raw()
+                .get::<i64>(b"StructParents")
+                .expect("the key of the page");
+            let Some(Object::Array(array)) = parents.get(&key).and_then(|item| resolve_in(&document, item))
+            else {
+                panic!("no parent tree entry for page {}", index + 1);
+            };
+            let array: Vec<MaybeRef<Object<'_>>> = array.raw_iter().collect();
+            for mcid in mcids {
+                let element = array
+                    .get(usize::try_from(mcid).expect("an MCID"))
+                    .and_then(|item| resolve_in(&document, item))
+                    .and_then(Object::into_dict)
+                    .unwrap_or_else(|| panic!("page {}: no element for MCID {mcid}", index + 1));
+                let own_page = element.get_ref(b"Pg").map(Into::into);
+                let found = kids_of(&element).iter().any(|kid| match kid {
+                    Object::Number(number) => number.as_i64() == mcid && own_page == page_id,
+                    Object::Dict(mcr) => {
+                        mcr.get::<i64>(b"MCID") == Some(mcid)
+                            && mcr.get_ref(b"Pg").map(Into::into).or(own_page) == page_id
+                    }
+                    _ => false,
+                });
+                assert!(
+                    found,
+                    "page {}: the element of MCID {mcid} does not have it",
+                    index + 1
+                );
+            }
+        }
+        for item in page
+            .raw()
+            .get::<Array<'_>>(b"Annots")
+            .map(|annots| annots.raw_iter().collect::<Vec<_>>())
+            .unwrap_or_default()
+        {
+            let annot_id: Option<hayro_syntax::object::ObjectIdentifier> = item.as_obj_ref().map(Into::into);
+            let annot = resolve_in(&document, &item)
+                .and_then(Object::into_dict)
+                .expect("an annotation");
+            let key = annot.get::<i64>(b"StructParent").expect("the key of a link");
+            let element = parents
+                .get(&key)
+                .and_then(|item| resolve_in(&document, item))
+                .and_then(Object::into_dict)
+                .expect("the element of a link");
+            let found = kids_of(&element).iter().any(|kid| match kid {
+                Object::Dict(objr) => {
+                    objr.get_ref(b"Obj").map(Into::into) == annot_id
+                        && objr.get_ref(b"Pg").map(Into::into) == page_id
+                }
+                _ => false,
+            });
+            assert!(
+                found,
+                "page {}: the element of a link does not have it",
+                index + 1
+            );
+        }
+    }
+    out
+}
+
+/// Whether the XMP metadata of `pdf` declares PDF/UA-1.
+fn declares_pdf_ua(pdf: &[u8]) -> bool {
+    contains(pdf, "<pdfuaid:part>1</pdfuaid:part>")
+}
+
+/// Checks `pdf` against PDF/UA-1 with veraPDF, if the environment variable `VERAPDF` names it.
+fn verapdf_ua1(pdf: &[u8]) {
+    let Some(verapdf) = std::env::var_os("VERAPDF") else {
+        eprintln!("VERAPDF is not set; the merged PDF/UA files are not checked with veraPDF");
+        return;
+    };
+    let file = Temporary::new(pdf);
+    let output = Command::new(verapdf)
+        .args(["-f", "ua1", "--format", "text", "-v"])
+        .arg(&file.0)
+        .output()
+        .expect("veraPDF runs");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.starts_with("PASS "), "veraPDF: {report}");
+}
+
+/// A letter as PDF/UA-1: a heading and a paragraph with a link to a web address and one to its
+/// second page, which has a link back.
+fn letter(title: &str, language: &str) -> Vec<u8> {
+    let html = format!(
+        "<!doctype html><html lang={language}><title>{title}</title>\
+         <h1>{title}</h1><p>Siehe <a href='https://example.com/'>Beispiel</a> und <a href='#zwei'>Seite zwei</a>.</p>\
+         <ul><li>Eins</li><li>Zwei</li></ul>\
+         <h2 id=zwei style='break-before: page'>Zwei</h2><p>Zurück <a href='#top'>nach oben</a>.</p>"
+    );
+    render(Document::html(html).accessible())
+}
+
+#[test]
+fn keeps_the_tags_of_pdf_ua_files_as_pdf_ua() {
+    let first = letter("Brief A", "de");
+    let second = letter("Letter B", "en");
+    assert!(declares_pdf_ua(&first));
+    let original = structure(&first);
+    assert_eq!(original[0], "Document (de)");
+
+    // One PDF, whole: its Document becomes the Part of the merged PDF's Document.
+    let merge = Merge::new()
+        .add(first.clone())
+        .keep_links(true)
+        .keep_tags(true)
+        .title("Sammeldruck");
+    let pdf = merged(&merge);
+    let tree = structure(&pdf);
+    assert_eq!(tree[0], "Document");
+    assert_eq!(tree[1], "  Part (de)");
+    let indented: Vec<String> = original[1..].iter().map(|line| format!("  {line}")).collect();
+    assert_eq!(tree[2..], indented[..]);
+    assert!(declares_pdf_ua(&pdf));
+    let keys = catalog_keys(&pdf);
+    for key in ["StructTreeRoot", "MarkInfo", "Lang", "ViewerPreferences"] {
+        assert!(keys.iter().any(|found| found == key), "{key} in {keys:?}");
+    }
+    assert_eq!(links(&pdf), links(&first));
+    verapdf_ua1(&pdf);
+
+    // Pages out of order and twice, of PDFs in two languages: each run of pages of an input up
+    // to a page it takes again is a Part, with the elements of its pages only.
+    let merge = Merge::new()
+        .add_pages(first.clone(), "2,1".parse().expect("pages"))
+        .add_pages(second.clone(), "2".parse().expect("pages"))
+        .add_pages(first.clone(), "1-2,1".parse().expect("pages"))
+        .keep_links(true)
+        .keep_tags(true)
+        .title("Sammeldruck")
+        .language("de");
+    let pdf = merged(&merge);
+    let tree = structure(&pdf);
+    let parts: Vec<&String> = tree.iter().filter(|line| line.starts_with("  Part")).collect();
+    assert_eq!(
+        parts,
+        ["  Part (de)", "  Part (en)", "  Part (de)", "  Part (de)"]
+    );
+    // The second PDF's second page has the h2 and its paragraph, not the h1 and the list.
+    let second_part: Vec<&str> = tree
+        .iter()
+        .skip_while(|line| *line != "  Part (en)")
+        .skip(1)
+        .take_while(|line| !line.starts_with("  Part"))
+        .map(|line| line.trim())
+        .collect();
+    assert!(
+        second_part.contains(&"H2") && second_part.contains(&"Link"),
+        "{second_part:?}"
+    );
+    assert!(
+        !second_part.contains(&"H1") && !second_part.contains(&"L"),
+        "{second_part:?}"
+    );
+    assert!(declares_pdf_ua(&pdf));
+    verapdf_ua1(&pdf);
+
+    // Without the links, the link elements stay, without their annotations.
+    let pdf = merged(
+        &Merge::new()
+            .add(first.clone())
+            .add(second.clone())
+            .keep_tags(true)
+            .title("Sammeldruck")
+            .language("de"),
+    );
+    assert!(!annotated(&pdf));
+    assert!(structure(&pdf).iter().any(|line| line.trim() == "Link"));
+    verapdf_ua1(&pdf);
+
+    // PDF/UA-1 needs a title, and a language where the PDFs do not share one.
+    let error = |merge: Merge| match merge.write() {
+        Err(Error::Pdf(error)) => error.to_string(),
+        Err(error) => panic!("another error: {error}"),
+        Ok(_) => panic!("merged"),
+    };
+    assert_eq!(
+        error(Merge::new().add(first.clone()).keep_tags(true)),
+        "the document does not meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a title"
+    );
+    assert_eq!(
+        error(
+            Merge::new()
+                .add(first.clone())
+                .add(second.clone())
+                .keep_tags(true)
+                .title("Sammeldruck")
+        ),
+        "the document does not meet PDF/UA-1: the merged PDF of PDF/UA-1 files that keeps their tags needs a language, as the files do not share one"
+    );
+    // Two in the same language give it to the merged PDF.
+    let pdf = merged(
+        &Merge::new()
+            .add(first.clone())
+            .add(letter("Brief C", "de"))
+            .keep_tags(true)
+            .title("Sammeldruck"),
+    );
+    let document = Pdf::new(pdf.clone()).expect("a PDF hayro reads");
+    let catalog: Dict<'_> = document.xref().get(document.xref().root_id()).expect("a catalog");
+    assert_eq!(
+        catalog
+            .get::<hayro_syntax::object::String<'_>>(b"Lang")
+            .map(|language| language.as_bytes().to_vec()),
+        Some(b"de".to_vec())
+    );
+    verapdf_ua1(&pdf);
+}
+
+#[test]
+fn keeps_the_tags_of_tagged_files_without_declaring_pdf_ua() {
+    // Tagged (the default) but not PDF/UA, and a PDF without tags: the merged PDF has the tags
+    // there are, needs no title, and declares nothing.
+    let tagged = render(Document::html(
+        "<!doctype html><html lang=de><title>T</title><h1>Getaggt</h1><table><tr><th>A<td>1</table>",
+    ));
+    let pdf = merged(&Merge::new().add(tagged.clone()).add(turned()).keep_tags(true));
+    assert!(!declares_pdf_ua(&pdf));
+    let tree = structure(&pdf);
+    assert_eq!(tree[..2], ["Document", "  Part (de)"]);
+    assert!(tree.iter().any(|line| line.trim() == "TH"), "{tree:?}");
+    // The PDF/UA file among them does not make the merged PDF PDF/UA.
+    let pdf = merged(
+        &Merge::new()
+            .add(tagged)
+            .add(letter("Brief A", "de"))
+            .keep_tags(true),
+    );
+    assert!(!declares_pdf_ua(&pdf));
+    assert_eq!(
+        structure(&pdf)
+            .iter()
+            .filter(|line| line.starts_with("  Part"))
+            .count(),
+        2
+    );
+}
+
+/// A tagged PDF another program could have written: two elements at the top of its structure
+/// tree, of types its role map maps (`Absatz` to `role`), one with content on both pages and an
+/// ID, the other with a link, marked content in a form `XObject`, an element that refers back to
+/// it and an empty one.
+fn foreign_tagged(role: &str) -> Vec<u8> {
+    let content = |text: &str, tags: &[(&str, u32)]| {
+        let mut content = String::new();
+        for (index, (tag, mcid)) in tags.iter().enumerate() {
+            let _ = write!(
+                content,
+                "/{tag} <</MCID {mcid}>> BDC BT /F1 12 Tf 20 {} Td ({text}) Tj ET EMC ",
+                200 - 30 * index
+            );
+        }
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    handmade(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /Lang (fr) /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] \
+         /Resources << /Font << /F1 5 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 9 0 R /StructParents 0 /Annots [12 0 R] /Tabs /S >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 10 0 R /StructParents 1 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &format!("<< /Type /StructTreeRoot /K [7 0 R 8 0 R] /RoleMap << /Absatz /{role} /Kasten /Div >> >>"),
+        "<< /Type /StructElem /S /Absatz /P 6 0 R /Pg 3 0 R /ID (absatz) \
+         /A << /O /Layout /Placement /Block >> /K [0 << /Type /MCR /Pg 4 0 R /MCID 0 >>] >>",
+        "<< /Type /StructElem /S /Kasten /P 6 0 R /Pg 3 0 R \
+         /K [1 << /Type /OBJR /Obj 12 0 R >> 11 0 R 13 0 R << /Type /MCR /Stm 14 0 R /MCID 0 >>] >>",
+        &content("Erste Seite", &[("P", 0), ("Span", 1)]),
+        &content("Zweite Seite", &[("P", 0)]),
+        "<< /Type /StructElem /S /Span /P 8 0 R /K 8 0 R >>",
+        "<< /Type /Annot /Subtype /Link /Rect [20 160 100 180] /Contents (Beispiel) \
+         /StructParent 2 /A << /S /URI /URI (https://example.com/) >> >>",
+        "<< /Type /StructElem /S /Span /P 8 0 R /K [] >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream",
+    ])
+}
+
+#[test]
+fn keeps_the_tags_of_pdfs_of_other_programs() {
+    let pdf = merged(
+        &Merge::new()
+            .add(foreign_tagged("P"))
+            .add(foreign_tagged("H1"))
+            .keep_links(true)
+            .keep_tags(true),
+    );
+    // The elements at the top go into a Part with the PDF's language; the second PDF maps
+    // `Absatz` otherwise, so its elements become what it maps them to. The element that refers
+    // back to its parent stays empty, as does the empty one; the marked content in the form
+    // `XObject` is left out.
+    assert_eq!(
+        structure(&pdf),
+        [
+            "Document",
+            "  Part (fr)",
+            "    Absatz",
+            "    Kasten",
+            "      Span",
+            "      Span",
+            "  Part (fr)",
+            "    H1",
+            "    Kasten",
+            "      Span",
+            "      Span",
+        ]
+    );
+    assert!(contains(&pdf, "/RoleMap /Absatz /P /Kasten /Div"));
+    assert!(contains(&pdf, "(absatz)") && contains(&pdf, "(absatz-2)"));
+    assert!(contains(&pdf, "/Placement /Block"));
+    assert_eq!(links(&pdf)[0].len(), 1);
+    assert_eq!(links(&pdf)[2].len(), 1);
+    assert!(!declares_pdf_ua(&pdf));
+
+    // Only the second page: the element with content on the first page only is left out.
+    let pdf = merged(
+        &Merge::new()
+            .add_pages(foreign_tagged("P"), "2".parse().expect("pages"))
+            .keep_tags(true),
+    );
+    assert_eq!(structure(&pdf), ["Document", "  Part (fr)", "    Absatz"]);
 }
