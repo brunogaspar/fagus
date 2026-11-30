@@ -295,3 +295,18 @@ fn leaves_out_pdf_files_that_krilla_cannot_write() {
     );
     assert_eq!(codes(&output), ["image.broken"]);
 }
+
+#[test]
+fn leaves_out_pdf_files_whose_page_tree_loops() {
+    // A page tree that is its own kid through an object stream, which hayro-syntax resolves until
+    // the stack overflows (gigabytes of memory before): the image and the page template are left
+    // out, the rest renders (as the fuzz target `merge` found it in merges).
+    for name in ["pdf/page-tree-loop.pdf", "pdf/page-tree-loop-fuzz.pdf"] {
+        let output = render(
+            "<style>@page { background: url(t.pdf) }</style><img src=t.pdf alt=x>",
+            &[("t.pdf", fixture(name))],
+        );
+        assert_eq!(codes(&output), ["image.broken"], "{name}");
+        Pdf::new(output.pdf).expect("a PDF hayro reads");
+    }
+}

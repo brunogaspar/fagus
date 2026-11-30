@@ -685,6 +685,66 @@ fn ends_a_merge_whose_budget_runs_out() {
     );
 }
 
+/// A page tree of `levels` nodes one below the other, each with resources, the last with a page;
+/// with each node listing the next twice if `doubled` (2^`levels` pages).
+fn page_tree(levels: usize, doubled: bool) -> Vec<u8> {
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_owned()];
+    for level in 0..levels {
+        let next = level + 3;
+        let kids = if doubled {
+            format!("{next} 0 R {next} 0 R")
+        } else {
+            format!("{next} 0 R")
+        };
+        objects.push(format!(
+            "<< /Type /Pages /Kids [{kids}] /Count 1 /Resources << /Font << >> >> >>"
+        ));
+    }
+    objects.push("<< /Type /Page /MediaBox [0 0 100 100] >>".to_owned());
+    handmade(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+#[test]
+fn refuses_page_trees_that_loop_or_nest_too_deeply() {
+    // hayro-syntax resolves the page tree as it opens a PDF, recursively and without noticing a
+    // node that is its own kid through an object stream: page-tree-loop.pdf (390 bytes) made it
+    // take 7.6 GB and overflow the stack; page-tree-loop-fuzz.pdf is what the fuzz target `merge`
+    // found (6.4 GB).
+    let page_tree_error = "the PDF at index 0 cannot be read: its page tree is nested too deeply or \
+                           has too many pages";
+    for name in ["pdf/page-tree-loop.pdf", "pdf/page-tree-loop-fuzz.pdf"] {
+        let pdf = std::sync::Arc::new(fixture(name));
+        let merge = Merge::new()
+            .add(std::sync::Arc::clone(&pdf))
+            .add_pages(pdf, "2,1".parse().expect("pages"))
+            .limits(Limits::new().memory(Some(1 << 30)));
+        for merge in [merge.clone(), merge.keep_links(true).keep_tags(true)] {
+            let error = merge.write().expect_err("refused");
+            assert_eq!(error.to_string(), page_tree_error, "{name}");
+        }
+    }
+    // A thousand levels, each node another object.
+    let error = Merge::new()
+        .add(page_tree(1000, false))
+        .write()
+        .expect_err("refused");
+    assert_eq!(error.to_string(), page_tree_error);
+    // Each node twice the kid of the one above it: 2^40 pages from 42 objects.
+    let result = Merge::new()
+        .add(page_tree(40, true))
+        .limits(Limits::new().memory(Some(64 << 20)))
+        .write();
+    assert!(
+        matches!(result, Err(Error::MemoryBudget { budget, .. }) if budget == 64 << 20),
+        "{result:?}"
+    );
+    // Page trees as deep as files have them are read, and twice the same kid is two pages.
+    let output = Merge::new().add(page_tree(24, false)).write().expect("merged");
+    assert_eq!(output.pages, 1);
+    let output = Merge::new().add(page_tree(3, true)).write().expect("merged");
+    assert_eq!(output.pages, 8);
+}
+
 /// A PDF another program could have written, with links: on its first page (turned) to a web
 /// address, to the second page by a named destination of the name tree, to the third by a named
 /// destination of the catalog's `/Dests` through a `GoTo` action, a script and a comment; on the
